@@ -336,7 +336,7 @@ sys.exit(result.returncode)
 
     def test_a_backup_reaches_the_computer_with_the_game(self):
         self.sync()
-        self.assertEqual([path.read_bytes()[:6] for path in (self.root / "state/backups").iterdir()], [b"SQLite"])
+        self.assertEqual([path.read_bytes()[:6] for path in (self.root / "state/backups").glob("*.db")], [b"SQLite"])
 
     def test_the_status_file_tells_what_was_said(self):
         self.sync()
@@ -707,7 +707,9 @@ class NotesTest(TrackerTest):
         note = self.note(number)
         self.assertEqual((note["kind"], note["state"], note["title"], note["text"], note["area"], note["made_by"]),
                          ("idea", "open", "Bigger hat", "with a feather", "Art", "user"))
-        for text in ("", "  \n ", None, 5, "x" * 300):
+        long = self.note(self.add("word " * 100, key="a-long-one"))
+        self.assertEqual((long["title"][-5:], long["text"]), ("word…", ("word " * 100).strip()))
+        for text in ("", "  \n ", None, 5, "x" * 30_000):
             with self.assertRaises(Refused):
                 self.add(text, key="another-key")
 
