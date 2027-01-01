@@ -991,6 +991,38 @@ class WebsiteTest(TrackerTest):
                      "art/tools/make.py", "art/feedback.json", "../tracker.db", "/etc/hosts", "music/in-game/.gdignore"):
             self.assertEqual(self.ask("GET", f"/file/{path}")[0], 404, path)
 
+    def test_old_pictures(self):
+        put(self.game / "art/draft/enemies/slime.svg", "<svg>old</svg>")
+        self.sync()
+        self.log_in()
+        self.rate("art", "enemies/slime", "keep-working", comment="rounder")
+        self.sync()
+        put(self.game / "art/draft/enemies/slime.svg", "<svg>new</svg>", OLD + 9)
+        self.sync()
+        topic = self.topic("art", "Slime")["id"]
+        answer = json.loads(self.ask("GET", f"/api/history?topic={topic}")[1])
+        self.assertGreater(answer["kept_since"], OLD)
+        said = next(line for line in answer["rounds"][0]["lines"] if line["kind"] == "said")
+        files = {file["file"]: file for file in said["pictures"][0]["files"]}
+        self.assertEqual({name: file["shows"] for name, file in files.items()}, {"slime.aseprite": False, "slime.png": True, "slime.svg": True})
+        address = files["slime.svg"]["address"]
+        status, body, headers = self.ask("GET", address)
+        self.assertEqual((status, body), (200, b"<svg>old</svg>"))
+        self.assertIn("sandbox", headers["Content-Security-Policy"])
+        headers = self.ask("GET", address + "&download=1")[2]
+        self.assertEqual(headers["Content-Disposition"], f"attachment; filename*=UTF-8''slime_{time.strftime('%Y-%m-%d')}.svg")
+        number = address.split("?")[0]
+        for wrong in ("?name=enemies/slime&file=../../feedback.json", "?name=../feedback&file=slime.svg", "?name=enemies/slime&file=", "", "?name=cat&file=cat.png"):
+            self.assertEqual(self.ask("GET", number + wrong)[0], 404, wrong)
+        self.assertEqual(self.ask("GET", "/old/99999?name=enemies/slime&file=slime.svg")[0], 404)
+        # What he said before the tracker has no picture
+        cat = json.loads(self.ask("GET", f"/api/history?topic={self.topic('art', 'Cat')['id']}")[1])
+        self.assertEqual(cat["rounds"][0]["lines"][0]["pictures"], [])
+        self.assertEqual(self.ask("GET", "/api/timeline?before=nonsense")[0], 200)
+        self.cookie = None
+        self.assertEqual(self.ask("GET", address)[0], 401)
+        self.assertEqual(self.ask("GET", "/api/timeline")[0], 401)
+
     def test_parts_of_files(self):
         self.log_in()
         film = self.item("effects", "splash")["versions"][1]["address"]
