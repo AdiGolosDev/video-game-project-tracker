@@ -3,7 +3,10 @@
 // zoom.js moves the enlarged picture, player.js plays the songs, film.js the films with sound effects,
 // dialogs.js holds the dialogs of a card, notes.js draws the tasks and ideas pages, home.js draws Home,
 // Project and Timeline.
-import { count, day, roundName, showBelongs, showHistory, showRename, showSplit, VERDICTS } from "/dialogs.js";
+import {
+  count, cutSign, day, fillAgent, fitThumb, isWide, roundName, showBelongs, showHistory, showRename, showSplit, sideways,
+  VERDICTS, wideZoom,
+} from "/dialogs.js";
 import { makeFilm } from "/film.js";
 import { makeZoom } from "/zoom.js";
 import { makeNotes } from "/notes.js";
@@ -307,7 +310,7 @@ function showUndo(text, id, url = "/api/undo") {
 
 const notes = makeNotes({ get, post, upload, load, sendWaiting, showError, showUndo, showMessage, topicName, showTopic, showReview });
 
-const home = makeHome({ get, notes, showError, showReview, openPage });
+const home = makeHome({ get, notes, showError, showMessage, showReview, openPage });
 
 const inReview = part => part.topics.filter(TABS["To review"]).length;
 const toReview = () => Object.values(SECTIONS).reduce((sum, part) => sum + inReview(part), 0);
@@ -491,6 +494,18 @@ function draw() {
 
 // ---------- One card ----------
 
+// A file without a picture: its name without the folder, and its type below
+function labelFile(button, { name, files }) {
+  if (!button.querySelector(".label")) {
+    button.replaceChildren(document.createElement("span"), document.createElement("span"));
+    button.firstChild.className = "label";
+    button.lastChild.className = "type";
+  }
+  button.firstChild.textContent = name.slice(name.lastIndexOf("/") + 1);
+  const types = files.filter(file => file.includes(".")).map(file => file.slice(file.lastIndexOf(".") + 1).toUpperCase());
+  button.lastChild.textContent = [...new Set(types)].join(", ");
+}
+
 // Shows a picture in a card. show(item) is called on every refresh, seen() tells which state of the file is visible.
 function makePicture(stage, setDetail) {
   let source; // undefined until the first update
@@ -526,14 +541,16 @@ function makePicture(stage, setDetail) {
       }
       drawn = source;
       shownState = item.state;
-      // Whole-number zoom keeps all pixels the same size. Big images shrink.
-      const room = Math.min(stage.clientWidth / image.naturalWidth || 1, STAGE / image.naturalHeight);
+      // Whole-number zoom keeps all pixels the same size. Big images shrink, very wide ones scroll sideways.
+      const wide = isWide(image);
+      const room = wide ? wideZoom(image.naturalHeight, STAGE)
+        : Math.min(stage.clientWidth / image.naturalWidth || 1, STAGE / image.naturalHeight);
       const zoom = room > 1 ? Math.floor(room) : room;
       image.width = image.naturalWidth * zoom;
       image.height = image.naturalHeight * zoom;
       image.classList.toggle("crisp", zoom >= 1);
       setDetail(`${image.naturalWidth}x${image.naturalHeight}`);
-      stage.replaceChildren(image);
+      stage.replaceChildren(wide ? sideways(image) : image);
     };
     image.onerror = () => {
       if (newSource !== source) return;
@@ -765,12 +782,16 @@ function makeCard(area) {
         let image = button.querySelector("img");
         if (!image) {
           image = document.createElement("img");
+          const sign = cutSign();
+          sign.hidden = true;
           image.loading = "lazy";
           image.alt = "";
-          image.onload = () => image.classList.toggle("crisp", Math.max(image.naturalWidth, image.naturalHeight) < image.clientWidth);
-          button.replaceChildren(image);
+          image.onload = () => fitThumb(image, sign);
+          button.replaceChildren(image, sign);
         }
         if (image.getAttribute("src") !== piece.preview) image.src = piece.preview;
+      } else if (area === "art") {
+        labelFile(button, piece);
       } else {
         button.textContent = piece.name;
       }
@@ -782,6 +803,7 @@ function makeCard(area) {
       button.title = [piece.name, ...marks].join(", ");
       button.setAttribute("aria-label", button.title);
       button.classList.toggle("picture", picture);
+      button.classList.toggle("plain", area === "art" && !picture);
       button.classList.toggle("needs", piece.needs);
       button.classList.toggle("used", used(piece));
       if (piece.own) button.dataset.own = piece.rating;
@@ -817,6 +839,12 @@ function makeCard(area) {
     yes.textContent = hint.topic === null ? `Join as ${hint.name}` : "Yes";
   }
 
+  function drawAgent() {
+    const { agent } = round;
+    find(".agent").hidden = !agent;
+    if (agent) fillAgent(find(".agent"), agent);
+  }
+
   function drawLast() {
     const last = scope === "file" && item.last || round.last;
     find(".last").hidden = !last;
@@ -849,6 +877,7 @@ function makeCard(area) {
     find(".moving").textContent = item.moving ?? "";
     find(".updated").hidden = !item.changed_since_rating;
     drawHint();
+    drawAgent();
     drawLast();
     notes.fillTopic(find(".topic-notes"), topic.id);
 
@@ -871,7 +900,7 @@ function makeCard(area) {
 
     const rating = name ? item.rating : round.rating;
     for (const button of ratingButtons) button.setAttribute("aria-pressed", button.dataset.rating === rating);
-    find(".ratings").hidden = onlyUsed;
+    find(".ratings").classList.toggle("unused", onlyUsed); // Keeps its room, so the cards of a row stay level
     find(".in-game").hidden = !onlyUsed;
     more.state.textContent = round.state === "open" ? "Put aside" : "Bring back";
     more.main.hidden = round.pieces.length < 2 || item.name === round.main;

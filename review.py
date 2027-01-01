@@ -40,6 +40,12 @@ CREATE TABLE IF NOT EXISTS entries (
     snapshot TEXT, -- The commit in the history that holds exactly these files
     undo TEXT, undone INTEGER NOT NULL DEFAULT 0
 );
+-- What an agent said about a round: what changed, and what he should look at
+CREATE TABLE IF NOT EXISTS round_notes (
+    id INTEGER PRIMARY KEY, round INTEGER NOT NULL, at REAL NOT NULL, who TEXT NOT NULL, changed TEXT NOT NULL, look TEXT NOT NULL
+);
+-- Files that an agent has named before they arrived
+CREATE TABLE IF NOT EXISTS namings (area TEXT NOT NULL, name TEXT NOT NULL, round INTEGER NOT NULL, PRIMARY KEY (area, name));
 CREATE TABLE IF NOT EXISTS drafts (round INTEGER NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (round, name));
 """
 
@@ -126,7 +132,12 @@ class Review:
             if row["id"] not in items:
                 continue  # All its files are gone. The history still has it.
             topic = topics.setdefault(row["topic"], {"id": row["topic"], "area": row["area"], "name": row["topic_name"], "rounds": []})
-            topic["rounds"].append(self.describe_round(row, items[row["id"]], said))
+            part = self.describe_round(row, items[row["id"]], said)
+            words = db.execute("SELECT * FROM round_notes WHERE round = ? ORDER BY id DESC LIMIT 1", (row["id"],)).fetchone()
+            # Once he has judged it, what the agent said before is only history
+            if words and (part["last"] is None or (part["last"]["at"] or 0) < words["at"]):
+                part["agent"] = {key: words[key] for key in ("at", "who", "changed", "look")}
+            topic["rounds"].append(part)
         self.add_hints(db, topics)
         for topic in topics.values():
             topic["changed"] = max(part["changed"] for part in topic["rounds"])
@@ -297,6 +308,8 @@ class Review:
                 for event in db.execute("SELECT * FROM events WHERE area = ? AND kind = 'changed'", (row["area"],)):
                     if event["name"] in names:
                         lines.append({"at": event["at"], "kind": "changed", "names": [event["name"]]})
+                lines += [{"at": words["at"], "kind": "agent", "names": [], "who": words["who"], "changed": words["changed"], "look": words["look"]}
+                          for words in db.execute("SELECT * FROM round_notes WHERE round = ?", (part["id"],))]
                 # Entries from before the tracker can lack a time. They are the oldest.
                 lines.sort(key=lambda line: (line["at"] or 0, line.get("id", 0)), reverse=True)
                 result.append({"id": part["id"], "number": part["number"], "state": part["state"], "names": sorted(names),
@@ -596,6 +609,52 @@ class Review:
                 replaced.append(part["id"])
         return replaced
 
+    def name_round(self, area, topic, title, names, who, changed, look):
+        """An agent says which round files belong to. Returns what was done as text.
+        Never touches what he judged or sorted by hand."""
+        with self.store.lock, self.store.change() as db:
+            places = {row["name"]: row for row in db.execute(
+                "SELECT pieces.name, pieces.round, rounds.topic, rounds.alone FROM pieces JOIN rounds ON rounds.id = pieces.round WHERE area = ?", (area,))}
+            full = []
+            for name in names:
+                same = [known for known in places if known.rpartition("/")[2] == name]  # Without its folder it must be clear which one is meant
+                if name not in places and len(same) > 1:
+                    raise Refused(f"Several files are called {name}. Write them with their folder.")
+                full.append(same[0] if name not in places and same else name)
+            there = {name: places[name] for name in full if name in places}
+            rounds = {row["round"] for row in there.values()}
+            if topic is not None and len(rounds) == 1 and len(there) == len(full) and next(iter(there.values()))["topic"] == topic:
+                # A rework under the same names, or a round that was recognised by its names: only the words are new
+                part, text = rounds.pop(), "The files belong to this round already, so only your words were saved."
+            else:
+                said = self.said(db)
+                for name, row in there.items():
+                    if said.get((area, name)):
+                        raise Refused(f"The user has judged {name} already. For a new attempt use new file names.")
+                    if row["alone"]:
+                        raise Refused(f"The user has sorted {name} by hand.")
+                if topic is None:
+                    topic = self.new_topic(db, area, title)
+                highest = db.execute("SELECT MAX(number) FROM rounds WHERE topic = ?", (topic,)).fetchone()[0] or 0
+                wanted = {split_name(name)[1] for name in full}
+                number = wanted.pop() if len(wanted) == 1 else None
+                part = self.new_round(db, topic, number if number and number > highest else highest + 1)
+                for name in full:
+                    if name in there:
+                        self.move_drafts(db, there[name]["round"], part)
+                        db.execute("UPDATE pieces SET round = ? WHERE area = ? AND name = ?", (part, area, name))
+                    else:
+                        db.execute("INSERT OR REPLACE INTO namings VALUES (?, ?, ?)", (area, name, part))
+                if there:
+                    self.replace_older(db, topic, part)
+                db.execute("DELETE FROM rounds WHERE id NOT IN (SELECT round FROM pieces) AND id NOT IN (SELECT round FROM namings)")
+                self.remove_empty_topics(db)
+                waiting = len(full) - len(there)
+                text = f"{len(there)} files are in the round." + (f" {waiting} haven't arrived yet and join it when they do." if waiting else "")
+            db.execute("INSERT INTO round_notes (round, at, who, changed, look) VALUES (?, ?, ?, ?, ?)", (part, time.time(), who, changed, look))
+            row = db.execute("SELECT rounds.number, topics.name FROM rounds JOIN topics ON topics.id = topic WHERE rounds.id = ?", (part,)).fetchone()
+            return f"{row['name']}, round {row['number']}. {text}"
+
     # ---------- New and changed files, after a sync ----------
 
     def settle(self, db, group=True):
@@ -613,7 +672,7 @@ class Review:
                 if name in known:
                     self.notice_change(db, area, known[name], files)
             for name in sorted(set(current) - set(known)):
-                part = self.find_round(db, area, name) if group else None
+                part = self.named_round(db, area, name) or (self.find_round(db, area, name) if group else None)
                 if part is None:
                     number = split_name(name)[1]
                     part = self.new_round(db, self.new_topic(db, area, title(split_name(name)[0] if group else name)), (number or 1) if group else 1)
@@ -637,6 +696,16 @@ class Review:
             self.store.log(db, "changed", area, piece["name"], {"before": before, "after": files})
             # A rework is a new attempt, also of something that was put aside
             db.execute("UPDATE rounds SET state = 'open', replaced_by = NULL WHERE id = ?", (piece["round"],))
+
+    def named_round(self, db, area, name):
+        """An agent's word counts more than the name."""
+        row = db.execute("SELECT namings.*, rounds.topic FROM namings JOIN rounds ON rounds.id = namings.round WHERE area = ? AND name IN (?, ?) "
+                         "ORDER BY LENGTH(name) DESC", (area, name, name.rpartition("/")[2])).fetchone()
+        if row is None:
+            return None
+        db.execute("DELETE FROM namings WHERE area = ? AND name = ?", (area, row["name"]))
+        self.replace_older(db, row["topic"], row["round"])
+        return row["round"]
 
     def find_round(self, db, area, name):
         """Only an exact match counts: the same name except for the number of the round."""
@@ -745,6 +814,6 @@ class Review:
                             lines.append(f"  {number}. {state}: {', '.join(part['files'])}")
                         for new in parts[:-1]:
                             db.execute("UPDATE rounds SET replaced_by = ? WHERE id = ? AND state = 'replaced'", (parts[-1], new))
-                db.execute("DELETE FROM rounds WHERE id NOT IN (SELECT round FROM pieces)")
+                db.execute("DELETE FROM rounds WHERE id NOT IN (SELECT round FROM pieces) AND id NOT IN (SELECT round FROM namings)")
                 self.remove_empty_topics(db)
         return lines

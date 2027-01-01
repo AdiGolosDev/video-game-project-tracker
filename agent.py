@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""The command `tracker` for agents on the computer with the game. `tracker help` explains it.
+
+It talks to the server over an ssh key of its own, which can do nothing but this. Without a connection it shows
+the last copy and keeps what an agent wanted to write until the server can be reached.
+"""
+
+import json
+import secrets
+import subprocess
+import sys
+import time
+import unicodedata
+from pathlib import Path
+
+import connection
+import sync
+
+SETTINGS = sync.SETTINGS
+WRITING = ("add", "start", "hand", "done", "round", "note")
+
+
+class Refused(Exception):
+    """The server said no."""
+
+
+def ask(settings, words):
+    """Runs one command on the server and returns its text."""
+    way = connection.find_way(settings, settings["agent_key"], "hello")
+    command = words
+    if not way:  # The tracker runs on this computer
+        command = [settings["python"], settings["tracker"], *(["--settings", settings["tracker_settings"]] if settings["tracker_settings"] else []), "agent", *words]
+    result = subprocess.run(connection.remote_command(way, settings["host"], command), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    if way and result.returncode == 255:
+        raise connection.Unreachable(result.stderr.strip())
+    if result.returncode:
+        raise Refused((result.stderr.strip().splitlines() or ["The tracker didn't answer."])[-1])
+    return result.stdout
+
+
+def outbox(settings):
+    return settings["state"] / "outbox"
+
+
+def keep(settings, words):
+    """Saved first, sent then: whatever happens in between, nothing is lost."""
+    outbox(settings).mkdir(parents=True, exist_ok=True)
+    file = outbox(settings) / f"{time.time():.6f}-{secrets.token_hex(4)}.json"
+    sync.write_file(file, json.dumps({"words": words, "at": time.time()}))
+    return file
+
+
+def flush(settings):
+    """Sends what waits, oldest first. Returns {file: (worked, text)}. Stops if the server can't be reached."""
+    answers = {}
+    for file in sorted(outbox(settings).glob("*.json")):
+        try:
+            entry = json.loads(file.read_text())
+        except FileNotFoundError:
+            continue  # Another session has just sent it
+        if "refused" in entry:
+            continue
+        try:
+            answers[file] = (True, ask(settings, entry["words"]))
+        except Refused as problem:
+            answers[file] = (False, str(problem))
+            sync.write_file(file, json.dumps({**entry, "refused": str(problem)}))
+        else:
+            file.unlink(missing_ok=True)
+    return answers
+
+
+def role_of(words):
+    return words[words.index("--role") + 1] if "--role" in words[:-1] else None
+
+
+def refused_before(settings, role):
+    """What was saved without a connection and refused later. Shown once, at the next brief of that role."""
+    lines = []
+    for file in sorted(outbox(settings).glob("*.json")):
+        entry = json.loads(file.read_text())
+        if "refused" in entry and role_of(entry["words"]) == role:
+            lines.append(f"NOT DONE: tracker {' '.join(entry['words'][:3])} ... was refused: {entry['refused']}")
+            file.unlink()
+    return lines
+
+
+def show(text):
+    """Nothing that a terminal would obey."""
+    print("".join(letter for letter in text if letter == "\n" or unicodedata.category(letter)[0] != "C").rstrip("\n"))
+
+
+def copy(settings):
+    file = settings["game"] / settings["status_file"]
+    if not file.exists():
+        return "There is no copy on this computer either."
+    minutes = (time.time() - file.stat().st_mtime) / 60
+    age = f"{minutes:.0f} minutes" if minutes < 120 else f"{minutes / 60:.0f} hours" if minutes < 2880 else f"{minutes / 1440:.0f} days"
+    return f"THE TRACKER CAN'T BE REACHED. This copy is {age} old.\n{file.read_text(encoding='utf-8')}"
+
+
+def write(settings, words):
+    words = [*words, "--key", secrets.token_hex(16)]
+    file = keep(settings, words)
+    try:
+        worked, text = flush(settings).get(file) or (False, "Another session is sending it.")
+    except (connection.Unreachable, subprocess.TimeoutExpired):
+        show("NOT SENT: the tracker can't be reached. It is saved on this computer and goes out with the next tracker command or sync.")
+        return 0
+    if not worked:
+        file.unlink(missing_ok=True)  # The caller reads it right now
+        show(f"REFUSED: {text}")
+        return 1
+    show(text)
+    if words[0] == "round":
+        # So the files are there right away. If it can't run now, the next sync brings them.
+        result = subprocess.run([sys.executable, Path(__file__).resolve().parent / "sync.py", "--settings", settings["file"]], capture_output=True, text=True)
+        show("The files were sent." if result.returncode == 0 else f"The names are saved, but the sync stopped: {(result.stderr.strip().splitlines() or ['?'])[-1]}")
+    return 0
+
+
+def main():
+    words = sys.argv[1:] or ["help"]
+    file = SETTINGS
+    if words[0] == "--settings":
+        file, words = Path(words[1]), words[2:]
+    try:
+        settings = sync.load_settings(file)
+    except FileNotFoundError:
+        print("The tracker isn't set up on this computer.")
+        return 1
+    settings["file"] = file.expanduser()
+    if settings["host"] and not Path(settings["agent_key"]).is_file():
+        print("The tracker isn't set up for agents on this computer: their key is missing.")
+        return 1
+    if words[0] in WRITING and "--key" not in words:
+        return write(settings, words)
+    try:
+        flush(settings)
+        text = ask(settings, words)
+    except Refused as problem:
+        show(f"REFUSED: {problem}")
+        return 1
+    except (connection.Unreachable, subprocess.TimeoutExpired):
+        show(copy(settings))
+        return 0
+    show("\n".join([*(refused_before(settings, role_of(words)) if words[0] == "brief" else []), text]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -165,10 +165,15 @@
         <button class="no">No</button>
       </div>
     </div>
+    <div class="agent" hidden>
+      <p></p>
+      <p></p>
+    </div>
     <div class="last" hidden>
       <div class="info"></div>
       <p></p>
     </div>
+    <div class="topic-notes" aria-label="Tasks and ideas about this" hidden></div>
     <div class="scope" hidden>
       <div class="switch">
         <button data-scope="whole">Whole round</button>
@@ -178,14 +183,15 @@
     </div>
     <textarea placeholder="Your comments" aria-label="Your comments"></textarea>
     <div class="info saved" role="status">&nbsp;</div>
-    <div class="ratings">
-      <button data-rating="approved">Approve</button>
-      <button data-rating="keep-working">Keep working</button>
-      <button data-rating="discard">Discard</button>
+    <div class="verdict">
+      <div class="ratings">
+        <button data-rating="approved">Approve</button>
+        <button data-rating="keep-working">Keep working</button>
+        <button data-rating="discard">Discard</button>
+      </div>
+      <div class="info in-game" hidden>The game uses this, so it can only get comments.</div>
     </div>
-    <div class="info in-game" hidden>The game uses this, so it can only get comments.</div>
     <button class="send" disabled>Send comment</button>
-    <div class="topic-notes" aria-label="Tasks and ideas about this" hidden></div>
     <details>
       <summary>More</summary>
       <div class="row">

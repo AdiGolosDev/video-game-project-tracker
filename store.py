@@ -11,6 +11,7 @@ import sqlite3
 import threading
 import time
 
+import agents
 import library
 import notes
 import review
@@ -64,7 +65,7 @@ class Store:
         self.timeline = timeline.Timeline(self)
         with self.open() as db:
             db.execute("PRAGMA journal_mode = WAL")
-            db.executescript(TABLES + review.TABLES + notes.TABLES)
+            db.executescript(TABLES + review.TABLES + notes.TABLES + agents.TABLES)
             db.execute("BEGIN")
             old = any(True for _ in self.review.not_adopted(db))
             db.execute("COMMIT")
@@ -236,7 +237,7 @@ class Store:
             if not (self.notes.photos / photo.name).exists():
                 shutil.copy2(photo, self.notes.photos / photo.name)
         with self.open() as db:
-            db.executescript(TABLES + review.TABLES + notes.TABLES)
+            db.executescript(TABLES + review.TABLES + notes.TABLES + agents.TABLES)
         with self.change() as db:  # A new revision makes the running server read everything again
             self.review.adopt(db)
         return before

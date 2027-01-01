@@ -2,11 +2,61 @@
 // the history also by home.js.
 const $ = selector => document.querySelector(selector);
 const SMALL = 120; // The height of an old picture until it is tapped
+const LEAST = 80; // A very wide picture is enlarged until it is about this high
 
 export const VERDICTS = { "approved": "Approved", "keep-working": "Keep working", "discard": "Discarded" };
 export const day = at => new Date(at * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 export const count = number => `${number} ${number === 1 ? "file" : "files"}`;
 export const roundName = round => `Round ${round.number}${{ replaced: ", replaced", aside: ", put aside" }[round.state] ?? ""}`;
+export const byAgent = (who, text) => `${who[0].toUpperCase()}${who.slice(1)}: ${text}`;
+
+// ---------- Very wide pictures, like animation strips ----------
+
+export const isWide = image => image.naturalWidth > 3 * image.naturalHeight;
+// Whole steps up to about 80 px, never higher than `most`. Shrunk only if the height itself doesn't fit.
+export const wideZoom = (height, most) => height > most ? most / height
+  : Math.max(1, Math.min(Math.ceil(LEAST / height), Math.floor(most / height)));
+
+// A small square preview. Of a very wide picture it shows the left end at full height.
+export function fitThumb(image, sign) {
+  const wide = isWide(image);
+  image.classList.toggle("long", wide);
+  sign.hidden = !wide;
+  image.classList.toggle("crisp", wide ? image.naturalHeight < image.clientHeight
+    : Math.max(image.naturalWidth, image.naturalHeight) < image.clientWidth);
+}
+
+// Says that there is more to the right
+export function cutSign() {
+  const sign = element("span", "…", "cut");
+  sign.setAttribute("aria-hidden", "true");
+  return sign;
+}
+
+// Puts the content into a box that scrolls sideways, with the sign as long as there is more to see
+export function sideways(content) {
+  const frame = element("div", "", "sideways");
+  const box = element("div");
+  const sign = cutSign();
+  const look = () => { sign.hidden = box.scrollLeft + box.clientWidth >= box.scrollWidth - 1; };
+  box.onscroll = look;
+  const resized = new ResizeObserver(look);
+  resized.observe(box);
+  resized.observe(content);
+  box.append(content);
+  frame.append(box, sign);
+  return frame;
+}
+
+// ---------- What an agent said ----------
+
+// box: holds two empty paragraphs
+export function fillAgent(box, { who, changed, look }) {
+  const [done, check] = box.children;
+  done.textContent = byAgent(who, changed);
+  check.textContent = `Look at: ${look}`;
+  check.hidden = !look;
+}
 
 const sheet = $("#sheet");
 sheet.querySelector(".head button").onclick = () => sheet.close();
@@ -63,7 +113,8 @@ export async function showHistory(topic, get) {
           body.append(element("div", `No pictures were kept from before ${day(since)}.`, "info line"));
           told = true;
         }
-        body.append(historyLine(line, body));
+        const made = historyLine(line, body);
+        if (made) body.append(made);
       }
     }
   } catch (problem) {
@@ -74,13 +125,20 @@ export async function showHistory(topic, get) {
 
 // A picture as he saw it: small, bigger after a tap. Enlarged in whole steps, so pixels stay sharp.
 function oldPicture({ file, address }, body) {
+  const place = element("div", "", "place");
   const frame = element("button");
   const image = element("img");
   let big = false;
   const fit = () => {
     const { naturalWidth: width, naturalHeight: height } = image;
     if (!width || !height) return;
-    const room = Math.min((body.clientWidth - 2) / width, (big ? innerHeight * 0.6 : SMALL) / height);
+    let room;
+    if (isWide(image)) {
+      room = wideZoom(height, SMALL);
+      if (big) room = Math.max(room, Math.min(room * 2, innerHeight * 0.6 / height));
+    } else {
+      room = Math.min((body.clientWidth - 2) / width, (big ? innerHeight * 0.6 : SMALL) / height);
+    }
     const zoom = room > 1 ? Math.floor(room) : room;
     image.width = width * zoom;
     image.height = height * zoom;
@@ -95,10 +153,14 @@ function oldPicture({ file, address }, body) {
   };
   image.loading = "lazy";
   image.alt = file;
-  image.onload = fit;
+  image.onload = () => {
+    fit();
+    if (isWide(image)) place.replaceChildren(sideways(frame));
+  };
   image.src = address;
   frame.append(image);
-  return frame;
+  place.append(frame);
+  return place;
 }
 
 // The files he saw, each name with its pictures and the downloads below
@@ -130,7 +192,9 @@ function oldPictures(pictures, body) {
 
 const time = at => new Date(at * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
-function historyLine({ at, kind, names, rating, comment, version, pictures }, body) {
+// null for a kind of line this page doesn't know
+function historyLine(entry, body) {
+  const { at, kind, names, rating, comment, version, pictures } = entry;
   const line = element("div", "", "line");
   const today = at && new Date(at * 1000).toDateString() === new Date().toDateString();
   const when = today ? `Today ${time(at)}` : at ? day(at) : "before the tracker";
@@ -138,12 +202,59 @@ function historyLine({ at, kind, names, rating, comment, version, pictures }, bo
     line.append(element("div", `${when} · ${names.join(", ")} was changed`, "info"));
     return line;
   }
+  if (kind === "agent") {
+    const box = element("div", "", "agent");
+    box.append(element("p"), element("p"));
+    fillAgent(box, entry);
+    line.append(element("div", when, "info"), box);
+    return line;
+  }
+  if (kind !== "said") return null;
   const verdict = rating && [VERDICTS[rating], version].filter(Boolean).join(" ");
   const about = names.length > 3 ? count(names.length) : names.join(", ");
   line.append(element("div", [when, verdict, about].filter(Boolean).join(" · "), "info"));
   if (comment) line.append(element("p", comment));
   if (pictures.length) line.append(oldPictures(pictures, body));
   return line;
+}
+
+// True if the text reached the clipboard. The page runs on plain http, where navigator.clipboard doesn't exist.
+// root: where the hidden field goes. With a dialog open it must be inside the dialog.
+export async function copyText(text, root) {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text).then(() => true, () => false);
+  const focus = document.activeElement;
+  const field = element("textarea", "", "offscreen");
+  field.value = text;
+  field.readOnly = true;
+  root.append(field);
+  field.focus({ preventScroll: true });
+  field.select();
+  const copied = document.execCommand("copy");
+  field.remove();
+  focus?.focus({ preventScroll: true });
+  return copied;
+}
+
+// For a browser that didn't allow copying: the text to copy by hand, or with another tap
+export function showCopy(text, done) {
+  const body = open("Copy for agent");
+  const field = element("textarea", "", "copy-text");
+  const button = element("button", "Copy");
+  field.value = text;
+  field.readOnly = true;
+  field.rows = 10;
+  field.setAttribute("aria-label", "Text for your agent");
+  button.onclick = async () => {
+    if (await copyText(text, body)) {
+      sheet.close();
+      done();
+    } else {
+      field.select();
+    }
+  };
+  body.append(element("p", "Copy this text."), field, button);
+  field.focus();
+  field.select();
 }
 
 export function showRename(topic, act) {
@@ -213,12 +324,16 @@ export function showSplit(round, act) {
     box.value = name;
     label.append(box);
     if (item.preview && item.key.startsWith("art/")) {
+      const thumb = element("span", "", "thumb");
       const image = element("img");
+      const sign = cutSign();
+      sign.hidden = true;
       image.loading = "lazy";
       image.alt = "";
-      image.onload = () => image.classList.toggle("crisp", Math.max(image.naturalWidth, image.naturalHeight) < image.clientWidth);
+      image.onload = () => fitThumb(image, sign);
       image.src = item.preview;
-      label.append(image);
+      thumb.append(image, sign);
+      label.append(thumb);
     }
     label.append(name);
     list.append(label);

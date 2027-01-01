@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
+import agents
 import library
 from notes import LONGEST_PHOTO, PHOTO_NAME
 from review import Refused
@@ -178,12 +179,17 @@ class Handler(BaseHTTPRequestHandler):
             store = self.server.store
             body = {"project": self.server.settings["project"], "lists": store.review.lists(), "drafts": store.review.drafts(),
                     "notes": store.notes.all(), "areas": self.server.settings["areas"],
+                    "sessions": store.timeline.newest_session(),
                     "low_space": self.server.low_space(), **store.status()}
             self.reply_cached(encode(body), "application/json")
         elif path == "/api/timeline":
             before = parse_qs(address.query).get("before", [""])[0]
             days = self.server.store.timeline.days(before if re.fullmatch(r"\d{4}-\d\d-\d\d", before) else None)
             self.reply_cached(json.dumps(days, ensure_ascii=False).encode(), "application/json")
+        elif path == "/api/brief":
+            days = {"1": 1, "3": 3, "7": 7}.get(parse_qs(address.query).get("days", [""])[0], 3)
+            text = agents.Agents(self.server.store, self.server.settings).text(time.time() - days * 86400, f"the last {days} days")
+            self.reply_json(200, {"text": text})
         elif re.fullmatch(r"/old/\d{1,15}", path):
             self.send_old(int(path.removeprefix("/old/")), parse_qs(address.query))
         elif path == "/api/note/log":

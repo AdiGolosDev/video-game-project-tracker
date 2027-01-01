@@ -1,13 +1,14 @@
 // The Home, Project and Timeline pages. Used by app.js, which does the loading and the requests.
 // Notes are opened and changed through notes.js. A refresh keeps what is on screen and only changes what differs.
-import { day, showHistory, VERDICTS } from "/dialogs.js";
+import { byAgent, copyText, day, showCopy, showHistory, VERDICTS } from "/dialogs.js";
 import { arrange, button, byPosition, drawChips, element, STATES, toReviewText } from "/notes.js";
 
 const $ = selector => document.querySelector(selector);
 const HOME_WAITING = 4;
 const HOME_LINES = 6;
 const DAY_LINES = 12; // A busier day shows its most important lines, the others after a tap
-const WEIGHT = ["code", "note", "idea", "review"]; // The most important kind of line first
+const WEIGHT = ["code", "note", "session", "idea", "review"]; // The most important kind of line first
+const BRIEF_DAYS = [[1, "Today"], [3, "3 days"], [7, "7 days"]]; // What "Copy for agent" can tell about
 const RUNNING = ["now", "waiting", "next"]; // The first of them is the next milestone on Home
 const ACTIONS = { // The buttons of a milestone: [label, new state]
   planned: [["Start", "now"]],
@@ -21,9 +22,11 @@ const FITS = {
   all: () => true,
   art: line => line.area === "art",
   music: line => line.area === "music" || line.area === "effects",
-  tasks: line => line.kind === "note" || line.kind === "idea",
+  tasks: line => ["note", "session", "idea"].includes(line.kind),
   code: line => line.kind === "code",
 };
+// A newer server can send kinds this page doesn't know
+const known = line => WEIGHT.includes(line.kind);
 
 const byPlan = (a, b) => byPosition(a, b) || a.created - b.created;
 const plural = (number, word) => `${number} ${word}${number === 1 ? "" : "s"}`;
@@ -77,13 +80,14 @@ function reviewWords({ title, verdicts, comments, arrived, changed }) {
 function words(line) {
   if (line.kind === "review") return reviewWords(line);
   if (line.kind === "note") return `${noteWords(line)}: ${line.title}${line.who === "user" ? "" : ` · by ${line.who}`}`;
+  if (line.kind === "session") return byAgent(line.who, line.did);
   if (line.kind === "idea") return line.ideas.length === 1 ? `1 new idea: ${line.ideas[0].title}` : `${line.ideas.length} new ideas`;
   return line.title === null ? `${plural(line.commits, "commit")} on the main branch` : `Merged: ${line.title} (${plural(line.commits, "commit")})`;
 }
 
 // What stays the same line after a refresh
 function lineKey(line, name) {
-  const which = { review: line.topic, note: line.note, idea: line.ideas?.length > 1, code: line.commit }[line.kind];
+  const which = { review: line.topic, note: line.note, session: line.id, idea: line.ideas?.length > 1, code: line.commit }[line.kind];
   return `${line.kind} ${which} ${name}`;
 }
 
@@ -128,7 +132,7 @@ function steady(root, draw) {
 }
 
 // tools: what app.js does for the pages. notes: what makeNotes returned.
-export function makeHome({ get, notes, showError, showReview, openPage }) {
+export function makeHome({ get, notes, showError, showMessage, showReview, openPage }) {
   let data = null; // /api/all
   let seen = null; // Its lists and notes as text, to know when the timeline can have changed
   let timeline = null; // { days, more }
@@ -171,6 +175,31 @@ export function makeHome({ get, notes, showError, showReview, openPage }) {
   const milestone = block($("#page-home"), "milestone", "Next milestone", link("Project", "project"));
   const happened = block($("#page-home"), "happened", "What happened last", link("Timeline", "timeline"));
 
+  const brief = element("div", "", "row brief");
+  const period = element("select");
+  period.setAttribute("aria-label", "How far back");
+  period.append(...BRIEF_DAYS.map(([number, label]) => new Option(label, number, number === 3, number === 3)));
+  const copy = button("Copy for agent", copyBrief);
+  brief.append(period, copy);
+  happened.box.append(brief);
+
+  const copied = () => showMessage("Copied. Paste it into the chat with your agent.");
+
+  async function copyBrief() {
+    copy.disabled = true;
+    try {
+      const { text } = await get(`/api/brief?days=${period.value}`);
+      showError("");
+      // Some browsers only copy right after a tap, and the server took a while
+      if (await copyText(text, document.body)) copied();
+      else showCopy(text, copied);
+    } catch (error) {
+      showError(`Not copied: ${error.message}`);
+    } finally {
+      copy.disabled = false;
+    }
+  }
+
   const milestones = () => data.notes.filter(note => note.kind === "milestone").sort(byPlan);
   const tasksOf = id => data.notes.filter(note => note.kind === "task" && note.milestone === id && note.state !== "dropped");
 
@@ -205,7 +234,7 @@ export function makeHome({ get, notes, showError, showReview, openPage }) {
       made.lastChild.hidden = !done;
     });
 
-    const lines = (timeline?.days ?? []).flatMap(({ day: name, lines }) => lines.map(line => ({ name, line }))).slice(0, HOME_LINES);
+    const lines = (timeline?.days ?? []).flatMap(({ day: name, lines }) => lines.filter(known).map(line => ({ name, line }))).slice(0, HOME_LINES);
     const empty = [timeline ? "Nothing yet." : problem ? `Can't load it: ${problem}` : "Loading…"];
     keyed(happened.rows, lines.length ? lines : empty, entry => entry.line ? lineKey(entry.line, entry.name) : "empty",
       () => holder("div", "short held", "info", "one-line"), (made, entry) => {
@@ -356,6 +385,7 @@ export function makeHome({ get, notes, showError, showReview, openPage }) {
       fold.append(element("summary"), element("div", "", "rows"));
       return fold;
     }
+    if (line.kind === "session") return holder("div", "item held", "", "info");
     return line.kind === "code" ? element("div", "", "item held") : button("", null, "item held");
   }
 
@@ -366,6 +396,12 @@ export function makeHome({ get, notes, showError, showReview, openPage }) {
         write(row, idea.title);
         row.onclick = () => notes.openNote(idea.note);
       });
+      return;
+    }
+    if (line.kind === "session") {
+      write(made.firstChild, words(line));
+      write(made.lastChild, `Next: ${line.next}`);
+      made.lastChild.hidden = !line.next;
       return;
     }
     write(made, words(line));
@@ -379,7 +415,7 @@ export function makeHome({ get, notes, showError, showReview, openPage }) {
       draw(page, toReview);
     });
     const shown = (timeline?.days ?? [])
-      .map(({ day: name, lines }) => ({ name, lines: lines.filter(FITS[filter]) }))
+      .map(({ day: name, lines }) => ({ name, lines: lines.filter(line => known(line) && FITS[filter](line)) }))
       .filter(({ lines }) => lines.length);
     keyed(days, shown, ({ name }) => name, () => {
       const box = element("section");
@@ -449,7 +485,7 @@ export function makeHome({ get, notes, showError, showReview, openPage }) {
     // The newest data from the server
     set(all) {
       data = all;
-      const text = JSON.stringify([all.lists, all.notes]);
+      const text = JSON.stringify([all.lists, all.notes, all.sessions]);
       const changed = seen !== null && text !== seen;
       seen = text;
       if ((changed || problem) && showsTimeline()) refresh();

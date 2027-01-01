@@ -73,8 +73,9 @@ def load_settings(file):
         settings = DEFAULTS | tomllib.load(source)
     for key in ("game", "state"):
         settings[key] = Path(settings[key]).expanduser()
-    if settings["known_hosts"]:
-        settings["known_hosts"] = str(Path(settings["known_hosts"]).expanduser())
+    for key in ("known_hosts", "agent_key"):
+        if settings[key]:
+            settings[key] = str(Path(settings[key]).expanduser())
     return settings
 
 
@@ -162,6 +163,8 @@ def is_needed(settings):
     skip = [*settings["skip"], settings["status_file"]]
     files = choose_files(game, settings["folders"], settings["files"], skip)
     signatures = {path: library.signature(file) for path, file in files.items()}
+    if any((settings["state"] / "outbox").glob("*.json")):
+        return True  # Something an agent wrote without a connection
     if not last.exists() or last.read_text() != fingerprint(game, signatures, settings["code_history"]):
         return True
     return is_open(game, settings["programs"])
@@ -437,6 +440,8 @@ def sync(settings, server, trial, allow_shrink):
     folders = settings["folders"]
     skip = [*settings["skip"], settings["status_file"]]  # The status is made on the server anyway
     check_old_viewer(settings["old_viewer_port"])
+    if not trial:
+        agent.flush(settings)
     begin = server.ask("sync-begin", *(["--trial"] if trial else []))
     check_folders(game, folders, skip, begin["files"], allow_shrink)
 
@@ -496,6 +501,8 @@ def sync(settings, server, trial, allow_shrink):
 
 
 def main():
+    global agent
+    import agent  # It needs this file, too
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--settings", type=Path, default=SETTINGS)
     parser.add_argument("--trial", action="store_true", help="change nothing, only show what would happen")

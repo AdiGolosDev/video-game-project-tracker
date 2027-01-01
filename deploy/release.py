@@ -21,6 +21,7 @@ import connection  # noqa: E402
 import sync  # noqa: E402
 
 APP = Path("~/.local/share/game-tracker/app").expanduser()
+COMMAND = Path("~/.local/bin/tracker").expanduser()  # What agents call
 JOB = "game-tracker.sync"
 JOB_FILE = Path(f"~/Library/LaunchAgents/{JOB}.plist").expanduser()
 # The backup doesn't use the new code, which could already change the database. The old code stays until the next release.
@@ -69,6 +70,10 @@ def main():
         if APP.exists():
             APP.rename(APP.with_name("app.previous"))
         new.rename(APP)
+        # With the full path of this Python: the one that comes with macOS is too old
+        COMMAND.parent.mkdir(parents=True, exist_ok=True)
+        COMMAND.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{APP}/agent.py" "$@"\n')
+        COMMAND.chmod(0o755)
     print(f"Both run {commit}. This is what the next sync would do:", flush=True)
     run([sys.executable, APP / "sync.py", "--trial"])
     run(["launchctl", "bootstrap", job, JOB_FILE])

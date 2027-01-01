@@ -15,6 +15,18 @@ You judge what your agents made, and keep your tasks and ideas next to it. Nothi
 
 Settings: [settings.example.toml](settings.example.toml) and [sync.example.toml](sync.example.toml). Start files for systemd and macOS are in `deploy/`. Choose the password with `tracker.py set-password`, and look at `sync.py --trial` before the first real sync.
 
+## Agents
+
+`agent.py` is the command agents use on the computer with the game (call it `tracker`). `tracker brief --role planner` prints a short text: what you said since their last session, what waits for you, and what is open. They can add tasks, propose ideas, hand things to you and say what is new in a round. They can't approve, answer or finish anything for you, because the server has no command for it.
+
+They get an ssh key of their own that can do nothing else. Make one with `ssh-keygen -t ed25519 -N "" -f ~/.config/game-tracker/agent_key`, and add this line to `~/.ssh/authorized_keys` on the server, with the content of `agent_key.pub` at the end:
+
+```
+restrict,command="/usr/bin/python3 /home/me/tracker/tracker.py agent" ssh-ed25519 AAAA...
+```
+
+The role is only a name they type. It prevents mistakes and doesn't prove who it was.
+
 Keep it inside your home network or a private VPN. It isn't made to be reachable from the internet.
 
 Tests: `python3 -m unittest discover tests`

@@ -25,7 +25,7 @@ class Timeline:
         """Returns {"days": [{"day", "lines"}], "more": day or None}: the last days on which something happened."""
         found = {}
         with self.store.open() as db:
-            for line in (*self.reviews(db), *self.notes(db), *self.commits()):
+            for line in (*self.reviews(db), *self.notes(db), *self.sessions(db), *self.commits()):
                 day = day_of(line["at"])
                 if before is None or day < before:
                     found.setdefault(day, []).append(line)
@@ -98,6 +98,16 @@ class Timeline:
                 lines[key] = {"kind": "note", "at": row["at"], "note": row["note"], "type": after["kind"], "title": after["title"],
                               "state": after["state"], "added": bool(added), "who": row["who"]}
         return [*lines.values(), *ideas.values()]
+
+    def newest_session(self):
+        """Changes with every session note, so an open page knows that there is something new."""
+        with self.store.open() as db:
+            return db.execute("SELECT MAX(id) FROM agent_notes").fetchone()[0]
+
+    @staticmethod
+    def sessions(db):
+        return [{"kind": "session", "at": row["at"], "id": row["id"], "who": f"agent {row['role']}", "did": row["did"], "next": row["next"]}
+                for row in db.execute("SELECT * FROM agent_notes")]
 
     def commits(self):
         """Merges into the main branch, and how many commits went there directly."""
