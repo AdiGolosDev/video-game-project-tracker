@@ -1,0 +1,31 @@
+# Rules for agents working on this repo
+
+If `TRACKER_HANDOFF.md` exists in this folder, read it first. It is private and never published.
+
+## Working with the user
+- Use plain English and short answers. Explain a new concept in a sentence or two.
+- Plan first, then wait for a clear OK. Build only what was approved.
+- Ask one question at a time. Name a real risk once; the user's decision is final.
+- For anything visual, show 2-3 drafts and let the user choose.
+- Say what you tested and what only the user can judge. After two failed fixes of the same problem, stop and explain.
+
+## This repo is public
+- Only code goes in here, never data. Real data lives in a separate folder outside the repo.
+- Never commit passwords, keys, addresses, device names, private files or real screenshots. Tests and screenshots use made-up demo entries.
+- Before every push, check everything that will be published, including commit messages and author details. Published history can't be taken back.
+
+## Safety
+- The tracker must never be reachable from the public internet: no public tunnel, no router port. Only the home network and the private VPN may reach it, and it always needs a password.
+- Only serve files from the allowed folders, and refuse requests sent by other websites.
+- Before changing anything on the server, say what will change. Leave its other services alone. The user runs commands that need administrator rights.
+- In the game's folder, only read. The approved sync is the one exception.
+
+## Data
+- The computer with the game owns the files. The tracker owns ratings, comments, tasks, ideas and notes.
+- Never delete or overwrite the user's work. Restoring an old version creates a new file.
+- A rating belongs to the exact version the user saw. A newer version needs a new review.
+- Only the user can rate, approve ideas and sign off milestones. The server refuses these from an agent's key.
+
+## Code
+- Python standard library, SQLite and plain JavaScript. No framework and no build step.
+- Project name, folders and sections come from a settings file.
