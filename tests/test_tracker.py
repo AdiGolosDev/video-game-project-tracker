@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 import wave
@@ -783,6 +784,85 @@ class NotesTest(TrackerTest):
         before = self.store.review.lists()
         self.add()
         self.assertIs(self.store.review.lists(), before)
+
+
+class TimelineTest(TrackerTest):
+    def line(self, kind, day=0, **wanted):
+        """The line of a day that fits, or None."""
+        days = self.store.timeline.days()["days"]
+        return next((line for line in days[day]["lines"] if line["kind"] == kind and all(line.get(key) == value for key, value in wanted.items())), None)
+
+    def test_one_line_per_topic_with_the_last_verdict(self):
+        for name in ("idle", "hurt", "attack"):
+            put(self.game / f"art/draft/enemies/troll_v1_{name}.png", name)
+        self.sync()
+        self.rate("art", "enemies/troll_v1_idle", "discard", comment="no")
+        self.rate("art", "enemies/troll_v1_idle", "approved", comment="yes after all")
+        self.rate_file("art", "enemies/troll_v1_hurt", "keep-working")
+        undone = self.rate("art", "enemies/slime", "approved")
+        self.store.review.undo(undone)
+        line = self.line("review", title="Troll")
+        self.assertEqual((line["verdicts"], line["comments"]), ([{"round": 1, "rating": "approved", "version": None, "others": 1}], 2))
+        self.assertIsNone(self.line("review", title="Slime"))
+        put(self.game / "art/draft/enemies/troll_v2_idle.png", "2")
+        put(self.game / "art/draft/enemies/slime.png", "slime 2", OLD + 5)
+        self.sync()
+        self.assertEqual(self.line("review", title="Troll")["arrived"], 1)
+        self.assertEqual(self.line("review", title="Slime")["changed"], 1)
+
+    def test_tasks_and_ideas(self):
+        notes = self.store.notes
+        notes.import_all([{"key": "old", "kind": "task", "title": "From the old list"}], trial=False)
+        self.assertEqual(self.store.timeline.days(), {"days": [], "more": None})
+        task = notes.add("key-00000001", "Draw a hat", kind="task")
+        notes.change(task, {"text": "a big one"})
+        notes.change(task, {"state": "done"})
+        notes.add("key-00000002", "An idea")
+        turned = notes.add("key-00000003", "Another idea")
+        notes.change(turned, {"kind": "task"})
+        line = self.line("note", title="Draw a hat")
+        self.assertEqual((line["state"], line["added"], line["who"]), ("done", True, "user"))
+        self.assertEqual([idea["title"] for idea in self.line("idea")["ideas"]], ["An idea", "Another idea"])
+        self.assertEqual(self.line("note", title="Another idea")["state"], "todo")
+        self.assertIsNone(self.line("note", title="From the old list"))
+
+    def test_days_end_at_midnight_and_come_in_pages(self):
+        self.sync()
+        midnight = time.mktime((2026, 3, 29, 0, 0, 0, 0, 0, -1))  # A day on which the clocks change
+        with self.store.open() as db:
+            for number, at in enumerate((midnight - 1, midnight, midnight + 80_000, *(midnight + 90_000 + 86_400 * day for day in range(20)))):
+                db.execute("INSERT INTO entries (at, area, covers, rating) VALUES (?, 'art', ?, 'approved')", (at, json.dumps(["cat" if number % 2 else "enemies/slime"])))
+        days, before = [], None
+        while True:
+            page = self.store.timeline.days(before)
+            days += page["days"]
+            before = page["more"]
+            if before is None:
+                break
+        names = [day["day"] for day in days]
+        self.assertEqual(names, sorted(set(names), reverse=True))
+        self.assertEqual(names[-2:], ["2026-03-29", "2026-03-28"])
+        self.assertEqual(len(days[-2]["lines"]), 2)
+
+    def test_merges_and_direct_commits(self):
+        def git(*arguments):
+            subprocess.run(["git", "-C", self.game, "-c", "user.name=Me", "-c", "user.email=me@localhost", *arguments], check=True, capture_output=True)
+
+        git("init", "-b", "main")
+        git("commit", "--allow-empty", "-m", "Start")
+        git("switch", "-c", "m1-map")
+        for name in ("one", "two"):
+            git("commit", "--allow-empty", "-m", name)
+        git("switch", "main")
+        git("merge", "--no-ff", "-m", "Merge m1-map: the big map", "m1-map")
+        git("commit", "--allow-empty", "-m", "Small fix")
+        with (self.root / "sync.toml").open("a") as file:
+            file.write("code_history = true\n")
+        self.sync()
+        self.assertEqual((self.line("code", title="The big map")["commits"], self.line("code", title=None)["commits"]), (2, 2))
+        git("commit", "--allow-empty", "-m", "Another")
+        self.sync()
+        self.assertEqual(self.line("code", title=None)["commits"], 3)
 
 
 class StoreTest(TrackerTest):

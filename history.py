@@ -48,6 +48,20 @@ def head(data):
         return None  # Before the first sync
 
 
+def kept_since(data):
+    """When the history began. Older pictures don't exist."""
+    try:
+        return int(git(data, "log", "--max-parents=0", "--format=%ct").split()[0])
+    except (OSError, RuntimeError, IndexError):
+        return None
+
+
+def file_at(data, commit, path):
+    """The content of a file as it was in a commit, or None."""
+    result = subprocess.run(["git", "--git-dir", str(data / "history.git"), "cat-file", "blob", f"{commit}:{path}"], capture_output=True)
+    return result.stdout if result.returncode == 0 else None
+
+
 def tidy_old(folder):
     """Small files are in the git history already, so only big ones stay in old/<date>/."""
     for root, _, names in os.walk(folder, topdown=False):

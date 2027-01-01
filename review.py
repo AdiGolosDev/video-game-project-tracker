@@ -9,7 +9,7 @@ import json
 import re
 import time
 from collections import Counter
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import history
 import library
@@ -292,7 +292,8 @@ class Review:
                     covers = [name for name in json.loads(entry["covers"]) if name in names]
                     if covers:
                         lines.append({"id": entry["id"], "at": entry["at"], "kind": "said", "names": covers, "rating": entry["rating"],
-                                      "comment": entry["comment"], "version": entry["version"]})
+                                      "comment": entry["comment"], "version": entry["version"],
+                                      "pictures": self.old_pictures(entry, covers)})
                 for event in db.execute("SELECT * FROM events WHERE area = ? AND kind = 'changed'", (row["area"],)):
                     if event["name"] in names:
                         lines.append({"at": event["at"], "kind": "changed", "names": [event["name"]]})
@@ -300,7 +301,35 @@ class Review:
                 lines.sort(key=lambda line: (line["at"] or 0, line.get("id", 0)), reverse=True)
                 result.append({"id": part["id"], "number": part["number"], "state": part["state"], "names": sorted(names),
                                "lines": self.merge_lines(lines)})
-            return {"id": row["id"], "area": row["area"], "name": row["name"], "rounds": result}
+            return {"id": row["id"], "area": row["area"], "name": row["name"], "rounds": result,
+                    "kept_since": history.kept_since(self.store.data)}
+
+    @staticmethod
+    def old_pictures(entry, names):
+        """The files he saw when he said it: [{"name", "files": [{"file", "address", "shows"}]}].
+        Songs and films are too big for the history, so this is only for art."""
+        if entry["area"] != "art" or not entry["snapshot"] or not entry["seen"]:
+            return []
+        seen = json.loads(entry["seen"])
+        return [{"name": name, "files": [
+            {"file": file, "address": f"/old/{entry['id']}?{urlencode({'name': name, 'file': file})}",
+             "shows": file.lower().endswith(library.PREVIEW_TYPES)} for file in sorted(seen[name]["files"])]}
+            for name in names if name in seen and seen[name]["folder"]]
+
+    def old_file(self, number, name, file):
+        """Returns (content, name for a download) of a file as he saw it. Nothing in the address is used as a path:
+        it only chooses from what was stored with the entry."""
+        with self.store.open() as db:
+            entry = db.execute("SELECT * FROM entries WHERE id = ?", (number,)).fetchone()
+        seen = json.loads(entry["seen"] or "{}").get(name) if entry and entry["snapshot"] and entry["area"] == "art" else None
+        if not seen or not seen["folder"] or file not in seen["files"]:
+            return None
+        folder = "/".join(filter(None, [library.ROOTS["art"], seen["folder"], name.rpartition("/")[0]]))
+        content = history.file_at(self.store.data, entry["snapshot"], f"{folder}/{file}")
+        if content is None or str(len(content)) != seen["files"][file].split("-")[0]:
+            return None
+        stem, dot, kind = file.rpartition(".")
+        return content, f"{stem}_{time.strftime('%Y-%m-%d', time.localtime(entry['at']))}{dot}{kind}"
 
     @staticmethod
     def merge_lines(lines):
@@ -309,7 +338,7 @@ class Review:
         for line in lines:
             last = merged[-1] if merged else None
             same = last and all(last.get(key) == line.get(key) for key in ("kind", "rating", "comment", "version"))
-            if same and line["at"] and last["at"] and last["at"] - line["at"] < UNDO_SECONDS and not set(last["names"]) & set(line["names"]):
+            if same and not line.get("pictures") and line["at"] and last["at"] and last["at"] - line["at"] < UNDO_SECONDS and not set(last["names"]) & set(line["names"]):
                 last["names"] += line["names"]
             else:
                 merged.append(line)

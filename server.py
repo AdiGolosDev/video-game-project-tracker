@@ -15,7 +15,7 @@ import traceback
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import library
 from notes import LONGEST_PHOTO, PHOTO_NAME
@@ -38,6 +38,7 @@ PAGE = {
     "/dialogs.js": ("dialogs.js", "text/javascript"),
     "/notes.js": ("notes.js", "text/javascript"),
     "/outbox.js": ("outbox.js", "text/javascript"),
+    "/home.js": ("home.js", "text/javascript"),
 }
 # What the page can do: address -> (method of Review or Notes, needed values, optional values)
 ACTIONS = {
@@ -179,6 +180,12 @@ class Handler(BaseHTTPRequestHandler):
                     "notes": store.notes.all(), "areas": self.server.settings["areas"],
                     "low_space": self.server.low_space(), **store.status()}
             self.reply_cached(encode(body), "application/json")
+        elif path == "/api/timeline":
+            before = parse_qs(address.query).get("before", [""])[0]
+            days = self.server.store.timeline.days(before if re.fullmatch(r"\d{4}-\d\d-\d\d", before) else None)
+            self.reply_cached(json.dumps(days, ensure_ascii=False).encode(), "application/json")
+        elif re.fullmatch(r"/old/\d{1,15}", path):
+            self.send_old(int(path.removeprefix("/old/")), parse_qs(address.query))
         elif path == "/api/note/log":
             number = parse_qs(address.query).get("number", [""])[0]
             self.reply_json(200, self.server.store.notes.log(int(number) if number.isdecimal() else 0))
@@ -262,6 +269,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_file(file, version, version is not None)
 
+    def send_old(self, number, query):
+        name, file = (query.get(key, [""])[0] for key in ("name", "file"))
+        found = self.server.store.review.old_file(number, name, file)
+        if found is None:
+            self.reply_json(404, {"error": "This old version wasn't kept."})
+            return
+        content, download = found
+        headers = {"Cache-Control": "private, max-age=31536000, immutable"}
+        if "download" in query:
+            # Saved, never opened: a picture can contain code (SVG)
+            headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(download, safe='')}"
+        self.reply(200, content, mimetypes.guess_type(file)[0] or "application/octet-stream", headers, FILE_POLICY)
+
     def send_file(self, file, version, keep):
         try:
             source = file.open("rb")
@@ -325,14 +345,14 @@ class Handler(BaseHTTPRequestHandler):
     def reply_json(self, status, data, headers=None):
         self.reply(status, json.dumps(data).encode(), "application/json", headers)
 
-    def reply(self, status, body, kind, headers=None):
+    def reply(self, status, body, kind, headers=None, policy=PAGE_POLICY):
         headers = {"Cache-Control": "no-store", **(headers or {})}
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         for name, value in headers.items():
             self.send_header(name, value)
-        self.safety_headers(PAGE_POLICY)
+        self.safety_headers(policy)
         self.end_headers()
         self.wfile.write(body)
 

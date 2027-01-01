@@ -14,6 +14,7 @@ import time
 import library
 import notes
 import review
+import timeline
 from review import Refused
 
 SESSION_DAYS = 90
@@ -60,6 +61,7 @@ class Store:
         self.lock = threading.RLock()
         self.review = review.Review(self)
         self.notes = notes.Notes(self)
+        self.timeline = timeline.Timeline(self)
         with self.open() as db:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(TABLES + review.TABLES + notes.TABLES)
