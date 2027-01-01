@@ -1,0 +1,288 @@
+"""The website of the tracker. Everything except the login page needs the password."""
+
+import gzip
+import hashlib
+import ipaddress
+import json
+import mimetypes
+import re
+import shutil
+import sys
+import threading
+import time
+import traceback
+from http.cookies import CookieError, SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+import library
+from store import SESSION_DAYS, Refused
+
+WEB = Path(__file__).resolve().parent / "web"
+# What the pages consist of: address -> (file, type)
+OPEN_PAGE = {
+    "/login": ("login.html", "text/html"),
+    "/login.js": ("login.js", "text/javascript"),
+    "/style.css": ("style.css", "text/css"),
+}
+PAGE = {
+    "/": ("index.html", "text/html"),
+    "/app.js": ("app.js", "text/javascript"),
+    "/zoom.js": ("zoom.js", "text/javascript"),
+    "/player.js": ("player.js", "text/javascript"),
+    "/film.js": ("film.js", "text/javascript"),
+}
+PAGE_POLICY = "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+# A picture can contain code (SVG). Opened on its own it must not be able to do anything.
+FILE_POLICY = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox"
+LONGEST_REQUEST = 200_000
+CHUNK = 256 * 1024
+TRIES = 5
+LOCKED_SECONDS = 15 * 60
+SHOWN_ROOTS = [f"{library.ROOTS[area]}/{folder}" for area, folders in library.SHOWN.items() for folder in folders]
+
+
+class TrackerServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, settings, store):
+        self.settings = settings
+        self.store = store
+        self.networks = [ipaddress.ip_network(network) for network in settings["networks"]]
+        self.failures = {}  # address -> times of wrong passwords
+        self.failures_lock = threading.Lock()
+        super().__init__((settings["listen"], settings["port"]), Handler)
+
+    def verify_request(self, request, client_address):
+        """A second safety net behind the firewall. This computer itself isn't allowed by default,
+        because that is where a public tunnel would come from."""
+        return any(ipaddress.ip_address(client_address[0]) in network for network in self.networks)
+
+    def tries_left(self, address):
+        with self.failures_lock:
+            limit = time.time() - LOCKED_SECONDS
+            for known in list(self.failures):
+                self.failures[known] = [at for at in self.failures[known] if at > limit]
+                if not self.failures[known]:
+                    del self.failures[known]
+            return TRIES - len(self.failures.get(address, ()))
+
+    def count_failure(self, address):
+        with self.failures_lock:
+            self.failures.setdefault(address, []).append(time.time())
+
+    def low_space(self):
+        """Free gigabytes if a disk is getting full, else None."""
+        free = min(shutil.disk_usage(path).free for path in ("/", self.store.data)) / 1e9
+        return round(free, 1) if free < self.settings["low_space_gb"] else None
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exception(), (ConnectionError, TimeoutError)):
+            traceback.print_exc()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "tracker"
+    sys_version = ""
+    timeout = 60
+
+    def do_GET(self):
+        self.guarded(self.get)
+
+    def do_POST(self):
+        self.guarded(self.post)
+
+    def guarded(self, action):
+        try:
+            # Protects against websites that pretend to be this one
+            if urlsplit(f"//{self.headers.get('Host', '')}").hostname not in self.server.settings["hosts"]:
+                self.refuse(403, "Unknown address. Add it to hosts in the settings.")
+                return
+            action()
+        except Refused as problem:
+            self.reply_json(409, {"error": str(problem)})
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
+        except Exception:
+            traceback.print_exc()
+            self.refuse(500, "Something went wrong in the tracker.")
+
+    def logged_in(self):
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie", "")).get("session")
+        except CookieError:
+            return False
+        return cookie is not None and self.server.store.is_logged_in(cookie.value)
+
+    def get(self):
+        address = urlsplit(self.path)
+        path = unquote(address.path)
+        if path in OPEN_PAGE:
+            self.send_page(*OPEN_PAGE[path])
+        elif not self.logged_in():
+            if path == "/":
+                self.send_page(*OPEN_PAGE["/login"])
+            else:
+                self.reply_json(401, {"error": "Please log in again."})
+        elif path in PAGE:
+            self.send_page(*PAGE[path])
+        elif path == "/api/all":
+            store = self.server.store
+            body = {"project": self.server.settings["project"], "lists": store.lists(),
+                    "low_space": self.server.low_space(), **store.status()}
+            self.reply_cached(json.dumps(body, ensure_ascii=False).encode(), "application/json")
+        elif path.startswith("/file/"):
+            self.send_shown(path.removeprefix("/file/"), parse_qs(address.query).get("v", [None])[0])
+        elif re.fullmatch(r"/small/[0-9a-f]{20}\.(ogg|json)", path):
+            self.send_file(self.server.store.small / path.removeprefix("/small/"), None, True)
+        else:
+            self.reply_json(404, {"error": "Not found"})
+
+    def post(self):
+        # Other websites can't send JSON here without permission, so these
+        # checks stop them from rating anything.
+        origin = self.headers.get("Origin")
+        if self.headers.get("Content-Type") != "application/json":
+            self.refuse(415, "JSON only")
+            return
+        if origin and urlsplit(origin).netloc != self.headers["Host"]:
+            self.refuse(403, "Requests from other websites aren't allowed.")
+            return
+        length = self.headers.get("Content-Length", "")
+        if not length.isdecimal() or int(length) > LONGEST_REQUEST:
+            self.refuse(413, "This text is too long.")
+            return
+        body = self.rfile.read(int(length))
+        if self.path != "/api/login" and not self.logged_in():
+            self.reply_json(401, {"error": "Please log in again."})
+            return
+        store = self.server.store
+        try:
+            data = json.loads(body)
+            if self.path == "/api/login":
+                self.log_in(data["password"])
+                return
+            if self.path == "/api/comment":
+                action, values = store.comment, (data["area"], data["name"], data["comment"])
+            elif self.path == "/api/rate":
+                action, values = store.rate, (data["area"], data["folder"], data["name"], data["rating"], data["state"], data.get("version"))
+            else:
+                self.reply_json(404, {"error": "Not found"})
+                return
+        except (ValueError, KeyError, TypeError):
+            self.reply_json(400, {"error": "This request is incomplete."})
+            return
+        action(*values)
+        self.reply_json(200, {})
+
+    def log_in(self, password):
+        address = self.client_address[0]
+        if self.server.tries_left(address) <= 0:
+            self.reply_json(429, {"error": "Too many wrong passwords. Try again in 15 minutes."})
+            return
+        # Counted before checking, so many tries at once don't get around the limit
+        self.server.count_failure(address)
+        token = self.server.store.log_in(password) if isinstance(password, str) else None
+        if token is None:
+            self.reply_json(403, {"error": "Wrong password."})
+            return
+        with self.server.failures_lock:
+            self.server.failures.pop(address, None)
+        cookie = f"session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_DAYS * 86400}"
+        self.reply(200, b"{}", "application/json", {"Set-Cookie": cookie})
+
+    def send_page(self, file, kind):
+        self.reply_cached((WEB / file).read_bytes(), f"{kind}; charset=utf-8")
+
+    def send_shown(self, relative, version):
+        files = self.server.store.files
+        file = (files / relative).resolve()
+        allowed = any(file.is_relative_to(files.resolve() / root) for root in SHOWN_ROOTS)
+        if not allowed or any(part.startswith(".") for part in Path(relative).parts):
+            self.reply_json(404, {"error": "Not found"})
+            return
+        self.send_file(file, version, version is not None)
+
+    def send_file(self, file, version, keep):
+        try:
+            source = file.open("rb")
+        except OSError:
+            self.reply_json(404, {"error": "Not found"})
+            return
+        with source:
+            # A file that was replaced meanwhile is never shown as the version the page asked for.
+            if version is not None and version != library.signature(file):
+                self.reply_json(404, {"error": "This version was replaced"})
+                return
+            size = source.seek(0, 2)
+            start, end, status = 0, size - 1, 200
+            wanted = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+            if wanted and any(wanted.groups()):
+                first, last = wanted.groups()
+                start = int(first) if first else max(0, size - int(last))
+                end = min(int(last), size - 1) if first and last else size - 1
+                if start > end:
+                    self.reply(416, b"", "text/plain", {"Content-Range": f"bytes */{size}"})
+                    return
+                status = 206
+            self.send_response(status)
+            self.send_header("Content-Type", mimetypes.guess_type(file.name)[0] or "application/octet-stream")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header("Accept-Ranges", "bytes")
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            # An address with a version always means the same file, so the phone may keep it.
+            self.send_header("Cache-Control", "private, max-age=31536000, immutable" if keep else "no-store")
+            self.safety_headers(FILE_POLICY)
+            self.end_headers()
+            source.seek(start)
+            left = end - start + 1
+            while left and (chunk := source.read(min(CHUNK, left))):
+                self.wfile.write(chunk)
+                left -= len(chunk)
+            if left:
+                self.close_connection = True
+
+    def reply_cached(self, body, kind):
+        """The browser asks again every time, but only gets the content if it changed."""
+        tag = f'"{hashlib.sha256(body).hexdigest()[:20]}"'
+        headers = {"ETag": tag, "Cache-Control": "private, no-cache", "Vary": "Cookie, Accept-Encoding"}
+        if self.headers.get("If-None-Match") == tag:
+            self.send_response(304)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+            return
+        if "gzip" in self.headers.get("Accept-Encoding", ""):
+            body = gzip.compress(body, 5)
+            headers["Content-Encoding"] = "gzip"
+        self.reply(200, body, kind, headers)
+
+    def refuse(self, status, text):
+        # The rest of the request wasn't read, so this connection can't be used again.
+        self.close_connection = True
+        self.reply_json(status, {"error": text}, {"Connection": "close"})
+
+    def reply_json(self, status, data, headers=None):
+        self.reply(status, json.dumps(data).encode(), "application/json", headers)
+
+    def reply(self, status, body, kind, headers=None):
+        headers = {"Cache-Control": "no-store", **(headers or {})}
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.safety_headers(PAGE_POLICY)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def safety_headers(self, policy):
+        self.send_header("Content-Security-Policy", policy)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+
+    def log_message(self, *args):
+        pass

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Project tracker</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="row">
+    <h1 id="project"></h1>
+    <nav id="sections" aria-label="Art, music or sound effects"></nav>
+    <input id="search" type="search" placeholder="Search names and comments" aria-label="Search names and comments">
+  </div>
+  <div id="tabs" class="row"></div>
+  <div id="status" class="info"></div>
+  <div id="error" role="alert" hidden></div>
+</header>
+
+<main>
+  <div id="list"></div>
+  <p id="empty" hidden></p>
+</main>
+
+<footer id="bar" hidden>
+  <button id="bar-play" class="round" aria-label="Play or pause" title="Play or pause (space bar)"></button>
+  <strong id="bar-name"></strong>
+  <span id="bar-time"></span>
+  <input id="bar-seek" type="range" min="0" max="1" step="0.001" value="0" aria-label="Position in the song">
+  <label title="Play it again and again, like in the game"><input id="bar-loop" type="checkbox"> Loop</label>
+  <label title="The big original file: best for judging how a loop repeats"><input id="bar-original" type="checkbox"> Original</label>
+  <label>Volume <input id="bar-volume" type="range" min="0" max="1" step="0.01"></label>
+</footer>
+
+<dialog id="large" aria-label="Enlarged art">
+  <div id="picture"></div>
+  <div id="tools">
+    <span id="caption" role="status"></span>
+    <button data-zoom="out" title="Smaller (- key)" aria-label="Smaller">−</button>
+    <output id="zoom-level"></output>
+    <button data-zoom="in" title="Bigger (+ key)" aria-label="Bigger">+</button>
+    <button data-zoom="fit" title="Fit the window (0 key)">Fit</button>
+    <button data-zoom="one" title="Real size (1 key)">1:1</button>
+    <button id="close" title="Close (Esc key)" aria-label="Close">✕</button>
+  </div>
+  <button id="previous" class="side" aria-label="Previous image" title="Previous (left arrow key)">←</button>
+  <button id="next" class="side" aria-label="Next image" title="Next (right arrow key)">→</button>
+</dialog>
+
+<template id="card">
+  <article class="card">
+    <div class="stage"></div>
+    <h2></h2>
+    <div class="info"></div>
+    <div class="updated" hidden>Changed since you rated it</div>
+    <div class="info moving" hidden></div>
+    <textarea placeholder="Your comments" aria-label="Your comments"></textarea>
+    <div class="info saved" role="status">&nbsp;</div>
+    <div class="ratings">
+      <button data-rating="approved">Approve</button>
+      <button data-rating="keep-working">Keep working</button>
+      <button data-rating="discard">Discard</button>
+    </div>
+    <div class="info in-game" hidden>The game uses this, so it can only get comments.</div>
+  </article>
+</template>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>

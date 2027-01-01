@@ -1,0 +1,13 @@
+# Goes to ~/.config/systemd/user/ on the server, so it runs without administrator rights.
+[Unit]
+Description=Game project tracker
+
+[Service]
+ExecStart=/usr/bin/python3 %h/tracker/tracker.py serve
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,12 @@
+# Settings of the sync on the computer with the game. Copy to ~/.config/game-tracker/sync.toml
+game = "~/my-game"
+host = "my-server"                  # A name that works with ssh without typing a password
+tracker = "tracker/tracker.py"      # Where the code is on the server
+old_viewer_port = 8765              # The sync refuses to run while something answers here. 0: don't check
+status_file = "viewer/tracker-status.md"  # Inside the game's folder; git must ignore it there
+code_history = true                 # Also keep every branch of the game's git repo on the server
+
+# Copied completely
+folders = ["art", "music/exports", "music/in-game", "music/sfx"]
+# Single files, * is allowed
+files = ["music/*.md"]

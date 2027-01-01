@@ -1,0 +1,6 @@
+[Unit]
+Description=Nightly copy of the tracker's database
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/tracker/tracker.py backup

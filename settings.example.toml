@@ -1,0 +1,10 @@
+# Settings of the tracker on the server. Copy to ~/.config/game-tracker/settings.toml
+project = "My game"
+data = "~/game-tracker-data"   # Never inside the folder with the code
+port = 8765
+low_space_gb = 20              # The page warns below this much free space
+
+# The names and addresses you type into the browser
+hosts = ["tracker.example", "192.0.2.10"]
+# Only devices in these networks get an answer. Leave out 127.0.0.0/8: a public tunnel would come from there.
+networks = ["192.0.2.0/24"]
