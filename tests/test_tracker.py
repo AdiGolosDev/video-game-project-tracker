@@ -14,12 +14,14 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 import wave
 from pathlib import Path
 
 CODE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CODE))
 
+import connection  # noqa: E402
 import library  # noqa: E402
 import receive  # noqa: E402
 from server import TrackerServer  # noqa: E402
@@ -308,6 +310,74 @@ class SyncTest(TrackerTest):
         self.assertIn("Too flat. More shine.", slime)
         splash = next(line for line in ratings if " splash: " in line)
         self.assertIn("**approved**, version B", splash)
+
+
+    def test_the_background_job_only_works_when_needed(self):
+        def job():
+            return self.sync("--if-needed")
+
+        def open_program(place, *arguments):
+            program = subprocess.Popen(["FakeEditor", "60", *arguments], executable="/bin/sleep", cwd=place, stderr=subprocess.DEVNULL)
+            self.addCleanup(program.wait)
+            self.addCleanup(program.kill)
+            return program
+
+        def quiet():
+            before = self.store.status()["last_sync"]
+            job()
+            return self.store.status()["last_sync"] == before
+
+        with (self.root / "sync.toml").open("a") as file:
+            file.write('programs = ["FakeEditor"]\n')
+        job()
+        self.assertTrue(quiet())
+        open_program(self.root)  # Another project
+        self.assertTrue(quiet())
+        put(self.game / "art/draft/new.png")
+        self.assertFalse(quiet())
+        self.assertTrue(quiet())
+        (self.game / "art/draft/new.png").unlink()
+        self.assertFalse(quiet())
+        self.assertTrue(quiet())
+        program = open_program(self.game)
+        self.assertFalse(quiet())
+        program.kill()
+        program.wait()
+        self.assertTrue(quiet())
+        put(self.game / "art/draft/being-written.png")
+        self.write_sync_settings(settle=10**9)
+        job()
+        self.write_sync_settings()
+        self.assertFalse(quiet())  # What had to wait isn't forgotten
+
+
+class ConnectionTest(unittest.TestCase):
+    def test_home_first_and_only_with_the_right_key(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ssh = Path(folder, "ssh")
+            ssh.write_text(f'''#!/bin/sh
+echo "$@" >> {folder}/calls
+case "$*" in
+  *HostName=home-works*|*HostName=away-works*) exit 0;;
+  *HostName=stranger*) echo "Host key verification failed." >&2; exit 255;;
+  *) echo "timed out" >&2; exit 255;;
+esac
+''')
+            ssh.chmod(0o700)
+            with unittest.mock.patch.dict(os.environ, PATH=f"{folder}:{os.environ['PATH']}"):
+                def way(*addresses):
+                    settings = {"host": "server", "addresses": addresses, "known_hosts": "/keys"}
+                    return " ".join(connection.find_way(settings))
+
+                self.assertIn("HostName=home-works", way("home-works", "away-works"))
+                self.assertNotIn("away-works", Path(folder, "calls").read_text())
+                for home in ("stranger", "nobody"):
+                    self.assertIn("HostName=away-works", way(home, "away-works"))
+                with self.assertRaisesRegex(connection.Unreachable, "stranger: Host key verification failed"):
+                    way("stranger", "nobody")
+                for call in Path(folder, "calls").read_text().splitlines():
+                    self.assertIn("StrictHostKeyChecking=yes", call)
+                    self.assertIn("HostKeyAlias=game-tracker-server", call)
 
 
 class StoreTest(TrackerTest):

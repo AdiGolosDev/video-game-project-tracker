@@ -6,7 +6,7 @@
 <dict>
   <key>Label</key><string>game-tracker.sync</string>
   <key>ProgramArguments</key>
-  <array><string>PYTHON</string><string>CODE/sync.py</string></array>
+  <array><string>PYTHON</string><string>CODE/sync.py</string><string>--if-needed</string></array>
   <key>StartInterval</key><integer>180</integer>
   <key>RunAtLoad</key><true/>
   <key>ProcessType</key><string>Background</string>

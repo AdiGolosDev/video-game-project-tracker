@@ -3,6 +3,7 @@
 
     sync.py --trial     only show what would be copied, moved or written
     sync.py             do it
+    sync.py --if-needed for the background job: does nothing while nobody works on the game
 
 1. Fetches the ratings from the server.
 2. Moves approved art, and only if it still is exactly what the user saw.
@@ -20,6 +21,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shlex
 import socket
 import subprocess
@@ -30,14 +32,16 @@ import tomllib
 from datetime import datetime
 from pathlib import Path
 
+import connection
 import library
+from connection import Unreachable
 from library import DRAFT, POTENTIAL
 from receive import CHUNK, DONE
 
 SETTINGS = Path("~/.config/game-tracker/sync.toml")
 DEFAULTS = {
     "state": "~/Library/Application Support/game-tracker",
-    "host": "",  # Empty: the tracker runs on this computer
+    **connection.DEFAULTS,
     "python": "python3",
     "tracker": "tracker/tracker.py",
     "tracker_settings": "",
@@ -45,6 +49,7 @@ DEFAULTS = {
     "settle_seconds": 10,
     "code_history": False,
     "skip": [],
+    "programs": [],  # Programs that count as work when they are open in the game's folder
 }
 # Never copied, whatever the settings say
 PRIVATE = ("mcp.json", ".env*", "*.key", "*.pem", ".git")
@@ -62,15 +67,13 @@ class Stop(Exception):
     """The sync must not go on. The text is shown to the user."""
 
 
-class Unreachable(Exception):
-    """The server can't be reached right now. That's normal away from home."""
-
-
 def load_settings(file):
     with file.expanduser().open("rb") as source:
         settings = DEFAULTS | tomllib.load(source)
     for key in ("game", "state"):
         settings[key] = Path(settings[key]).expanduser()
+    if settings["known_hosts"]:
+        settings["known_hosts"] = str(Path(settings["known_hosts"]).expanduser())
     return settings
 
 
@@ -81,15 +84,13 @@ def run(command, **options):
 class Server:
     def __init__(self, settings):
         self.host = settings["host"]
+        self.way = connection.find_way(settings)
         self.command = [settings["python"], settings["tracker"]]
         if settings["tracker_settings"]:
             self.command += ["--settings", settings["tracker_settings"]]
 
     def full_command(self, arguments):
-        command = [*self.command, *arguments]
-        if self.host:
-            command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", self.host, shlex.join(command)]
-        return command
+        return connection.remote_command(self.way, self.host, [*self.command, *arguments])
 
     def check(self, name, code, errors):
         if self.host and code == 255:
@@ -128,6 +129,41 @@ class Server:
 
     def address(self, path):
         return f"{self.host}:{path}" if self.host else str(path)
+
+
+# ---------- Is a sync needed? ----------
+
+def is_open(game, programs):
+    """True if one of the programs is open for the game: started in its folder, or with its path."""
+    found = []
+    for line in run(["ps", "-xo", "pid=,args="]).stdout.splitlines():
+        pid, _, arguments = line.strip().partition(" ")
+        name = os.path.basename(arguments.split(" ")[0])
+        # Helpers in the background stay when the window is long closed
+        if name in programs and " __" not in arguments:
+            if re.search(rf"[ =]{re.escape(str(game))}(/| |$)", arguments):
+                return True
+            found.append(pid)
+    if not found:
+        return False
+    places = run(["lsof", "-a", "-d", "cwd", "-Fn", "-p", ",".join(found)]).stdout.splitlines()
+    return any(Path(line[1:]).is_relative_to(game) for line in places if line.startswith("n"))
+
+
+def fingerprint(game, signatures, code_history):
+    """One value for the state of everything that is copied."""
+    log = game / ".git/logs/HEAD"  # Changes with every commit
+    return library.short_hash(signatures, library.signature(log) if code_history and log.exists() else None)
+
+
+def is_needed(settings):
+    game, last = settings["game"], settings["state"] / "last.txt"
+    skip = [*settings["skip"], settings["status_file"]]
+    files = choose_files(game, settings["folders"], settings["files"], skip)
+    signatures = {path: library.signature(file) for path, file in files.items()}
+    if not last.exists() or last.read_text() != fingerprint(game, signatures, settings["code_history"]):
+        return True
+    return is_open(game, settings["programs"])
 
 
 # ---------- Checks before anything changes ----------
@@ -308,13 +344,25 @@ def make_small(game, folder, hot, trial):
 
 def choose_files(game, folders, patterns, skip):
     """Returns {path: file} of everything that is copied. Single files in patterns are copied even if skip has their folder."""
-    def fits(path, names):
-        return any(fnmatch.fnmatch(part, name) for part in path.relative_to(game).parts for name in names)
+    def fits(name, names):
+        return any(fnmatch.fnmatch(name, wanted) for wanted in names)
 
-    chosen = [path for folder in folders for path in library.visible_files(game / folder)
-              if not fits(path, SKIPPED) and not any(path.is_relative_to(game / place) for place in skip)]
-    chosen += [path for pattern in patterns for path in sorted(game.glob(pattern)) if path.is_file() and not path.is_symlink()]
-    return {path.relative_to(game).as_posix(): path for path in chosen if not fits(path, PRIVATE)}
+    never = (".*", *SKIPPED, *PRIVATE)
+    skipped = {str(game / place) for place in skip}
+    chosen = {}
+    for folder in folders:
+        # Skipped folders can be huge, so they aren't even opened
+        for root, inner, names in os.walk(game / folder):
+            inner[:] = sorted(name for name in inner if not fits(name, never) and os.path.join(root, name) not in skipped)
+            for name in sorted(names):
+                path = os.path.join(root, name)
+                if not fits(name, never) and path not in skipped and not os.path.islink(path):
+                    chosen[os.path.relpath(path, game)] = Path(path)
+    for pattern in patterns:
+        for path in sorted(game.glob(pattern)):
+            if path.is_file() and not path.is_symlink() and not any(fits(part, PRIVATE) for part in path.relative_to(game).parts):
+                chosen[path.relative_to(game).as_posix()] = path
+    return chosen
 
 
 def find_hot(files, seconds):
@@ -327,7 +375,8 @@ def find_hot(files, seconds):
 
 
 def copy_files(server, folder, files, copied, waiting, stamp, trial):
-    """Makes the copy on the server the same as files. Paths in waiting stay as they are there."""
+    """Makes the copy on the server the same as files. Paths in waiting stay as they are there.
+    Returns {path: signature} of what is the same now."""
     wanted = {path: library.signature(file) for path, file in files.items() if path not in waiting}
     send = {path: signature for path, signature in wanted.items() if copied.get(path) != signature}
     remove = [path for path in copied if path not in wanted and path not in waiting]
@@ -337,7 +386,7 @@ def copy_files(server, folder, files, copied, waiting, stamp, trial):
         for path in remove:
             print(f"remove {path} (only the copy; the old one is kept)")
     if trial:
-        return
+        return wanted
     batch, size = {}, 0
     for path, signature in send.items():
         batch[path] = signature
@@ -347,12 +396,14 @@ def copy_files(server, folder, files, copied, waiting, stamp, trial):
             batch, size = {}, 0
     if batch or remove:
         server.send(folder, files, batch, remove, stamp)
+    return wanted
 
 
 def copy_code(server, game, data):
     """Sends every branch of the game's code, also what isn't on GitHub yet. Changes nothing in the game's folder."""
     result = run(["git", "-C", str(game), "push", "--quiet", "--no-verify", server.address(f"{data}/code.git"),
-                  "+refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*"], timeout=600)
+                  "+refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*"], timeout=600,
+                 env={**os.environ, "GIT_SSH_COMMAND": shlex.join(server.way or ["ssh"])})
     if result.returncode:
         print(f"The history of the game's code wasn't updated: {result.stderr.strip()[-300:]}")
 
@@ -417,7 +468,8 @@ def sync(settings, server, trial, allow_shrink):
     stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
     # Small copies first, so a new song can be played as soon as it is shown
     copy_files(server, "small", {path.name: path for path in small.iterdir()}, begin["small"], (), stamp, trial)
-    copy_files(server, "files", files, begin["files"], {path.relative_to(game).as_posix() for path in hot}, stamp, trial)
+    before = fingerprint(game, {}, settings["code_history"])
+    copied = copy_files(server, "files", files, begin["files"], {path.relative_to(game).as_posix() for path in hot}, stamp, trial)
     if trial:
         print(f"write  {settings['status_file']}")
         return
@@ -426,6 +478,9 @@ def sync(settings, server, trial, allow_shrink):
     fetch_backup(server, finish["backup"], state / "backups")
     if settings["code_history"]:
         copy_code(server, game, begin["data"])
+    # Files that were left out because they are being written, or changed meanwhile, make this differ next time
+    if before == fingerprint(game, {}, settings["code_history"]):
+        write_file(state / "last.txt", fingerprint(game, copied, settings["code_history"]))
 
 
 def main():
@@ -433,10 +488,11 @@ def main():
     parser.add_argument("--settings", type=Path, default=SETTINGS)
     parser.add_argument("--trial", action="store_true", help="change nothing, only show what would happen")
     parser.add_argument("--allow-shrink", action="store_true", help="accept once that many files are gone")
+    parser.add_argument("--if-needed", action="store_true", help="end at once unless the game is open or a file changed")
     options = parser.parse_args()
     settings = load_settings(options.settings)
     settings["state"].mkdir(parents=True, exist_ok=True)
-    server = Server(settings)
+    server = None
     with (settings["state"] / "lock").open("w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -444,12 +500,15 @@ def main():
             print("Another sync is still running.")
             return
         try:
+            if options.if_needed and not is_needed(settings):
+                return
+            server = Server(settings)
             sync(settings, server, options.trial, options.allow_shrink)
         except Unreachable as problem:
             print(f"The server can't be reached right now: {problem}")
         except (Stop, subprocess.SubprocessError, OSError, ValueError) as problem:
             text = str(problem)
-            if not options.trial:
+            if server and not options.trial:
                 try:
                     server.ask("sync-problem", data={"problem": text})
                 except (Stop, Unreachable, subprocess.SubprocessError, OSError):
