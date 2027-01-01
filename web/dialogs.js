@@ -1,5 +1,7 @@
-// The dialogs of a card: history, rename, move to another topic and take files out. Used by app.js.
+// The dialogs of a card: history, rename, move to another topic and take files out. Used by app.js,
+// the history also by home.js.
 const $ = selector => document.querySelector(selector);
+const SMALL = 120; // The height of an old picture until it is tapped
 
 export const VERDICTS = { "approved": "Approved", "keep-working": "Keep working", "discard": "Discarded" };
 export const day = at => new Date(at * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
@@ -49,12 +51,20 @@ export async function showHistory(topic, get) {
   const body = open(`History of ${topic.name}`);
   body.textContent = "Loading…";
   try {
-    const { rounds } = await get(`/api/history?topic=${topic.id}`);
+    const { area, rounds, kept_since: since } = await get(`/api/history?topic=${topic.id}`);
     body.replaceChildren();
+    // Said once, where the lines from before the pictures begin
+    let told = area !== "art" || since === null;
     for (const round of rounds) {
       body.append(element("h3", roundName(round)));
       if (!round.lines.length) body.append(element("div", "Nothing yet.", "info"));
-      for (const line of round.lines) body.append(historyLine(line));
+      for (const line of round.lines) {
+        if (!told && line.kind === "said" && !line.pictures.length && (line.at === null || line.at < since)) {
+          body.append(element("div", `No pictures were kept from before ${day(since)}.`, "info line"));
+          told = true;
+        }
+        body.append(historyLine(line, body));
+      }
     }
   } catch (problem) {
     body.textContent = "";
@@ -62,9 +72,68 @@ export async function showHistory(topic, get) {
   }
 }
 
-function historyLine({ at, kind, names, rating, comment, version }) {
+// A picture as he saw it: small, bigger after a tap. Enlarged in whole steps, so pixels stay sharp.
+function oldPicture({ file, address }, body) {
+  const frame = element("button");
+  const image = element("img");
+  let big = false;
+  const fit = () => {
+    const { naturalWidth: width, naturalHeight: height } = image;
+    if (!width || !height) return;
+    const room = Math.min((body.clientWidth - 2) / width, (big ? innerHeight * 0.6 : SMALL) / height);
+    const zoom = room > 1 ? Math.floor(room) : room;
+    image.width = width * zoom;
+    image.height = height * zoom;
+    image.classList.toggle("crisp", zoom >= 1);
+  };
+  frame.type = "button";
+  frame.setAttribute("aria-pressed", big);
+  frame.onclick = () => {
+    big = !big;
+    frame.setAttribute("aria-pressed", big);
+    fit();
+  };
+  image.loading = "lazy";
+  image.alt = file;
+  image.onload = fit;
+  image.src = address;
+  frame.append(image);
+  return frame;
+}
+
+// The files he saw, each name with its pictures and the downloads below
+function oldPictures(pictures, body) {
+  const box = element("div", "", "old");
+  let images = 0;
+  for (const { files } of pictures) {
+    const seen = element("div", "", "seen");
+    const shown = element("div", "", "row");
+    const links = element("div", "", "row");
+    for (const old of files) {
+      if (old.shows) {
+        shown.append(oldPicture(old, body));
+        images++;
+      }
+      const link = element("a", old.file);
+      link.href = `${old.address}&download=1`;
+      link.setAttribute("download", "");
+      links.append(link);
+    }
+    seen.append(shown, links);
+    box.append(seen);
+  }
+  if (pictures.length <= 3) return box;
+  const fold = element("details");
+  fold.append(element("summary", `Show ${images} pictures`), box);
+  return fold;
+}
+
+const time = at => new Date(at * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+function historyLine({ at, kind, names, rating, comment, version, pictures }, body) {
   const line = element("div", "", "line");
-  const when = at ? day(at) : "before the tracker";
+  const today = at && new Date(at * 1000).toDateString() === new Date().toDateString();
+  const when = today ? `Today ${time(at)}` : at ? day(at) : "before the tracker";
   if (kind === "changed") {
     line.append(element("div", `${when} · ${names.join(", ")} was changed`, "info"));
     return line;
@@ -73,6 +142,7 @@ function historyLine({ at, kind, names, rating, comment, version }) {
   const about = names.length > 3 ? count(names.length) : names.join(", ");
   line.append(element("div", [when, verdict, about].filter(Boolean).join(" · "), "info"));
   if (comment) line.append(element("p", comment));
+  if (pictures.length) line.append(oldPictures(pictures, body));
   return line;
 }
 

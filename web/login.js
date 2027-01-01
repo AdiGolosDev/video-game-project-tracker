@@ -9,7 +9,9 @@ document.querySelector("#login").onsubmit = async event => {
       body: JSON.stringify({ password: document.querySelector("#password").value }),
     });
     if (!response.ok) throw new Error((await response.json()).error);
-    location.replace("/" + location.hash);
+    // The same address with a hash wouldn't load anything new
+    if (location.pathname === "/") location.reload();
+    else location.replace("/" + location.hash);
   } catch (problem) {
     error.textContent = problem.message;
     error.hidden = false;

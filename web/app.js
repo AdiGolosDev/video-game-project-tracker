@@ -1,11 +1,13 @@
 // The page itself: loading, requests, errors, the undo bar, and the review page with its sections, tabs,
 // cards, comments, ratings and the enlarged picture.
 // zoom.js moves the enlarged picture, player.js plays the songs, film.js the films with sound effects,
-// dialogs.js holds the dialogs of a card, notes.js draws the tasks and ideas pages.
+// dialogs.js holds the dialogs of a card, notes.js draws the tasks and ideas pages, home.js draws Home,
+// Project and Timeline.
 import { count, day, roundName, showBelongs, showHistory, showRename, showSplit, VERDICTS } from "/dialogs.js";
 import { makeFilm } from "/film.js";
 import { makeZoom } from "/zoom.js";
 import { makeNotes } from "/notes.js";
+import { makeHome } from "/home.js";
 import { onOutbox, sendNotes, waitingNotes } from "/outbox.js";
 import { drawWave, now, pause, play, player, seek, setLoop, setOriginal, setVolume, waveform } from "/player.js";
 
@@ -19,6 +21,8 @@ const UNDO_MS = 10000;
 const MESSAGE_MS = 3000;
 const PHOTO_PATIENCE_MS = 60000;
 const NEWER = "A newer version just arrived. Look at it, then decide.";
+const PAGES = ["home", "project", "timeline", "tasks", "ideas"]; // Besides the review page
+const UNDER_HOME = ["project", "timeline"]; // Pages that are reached from Home
 
 const used = item => ["finished-inuse", "in-game"].includes(item.folder);
 // The round that still can be worked on
@@ -55,7 +59,7 @@ const cards = new Map(); // topic id -> card
 const looking = new Map(); // topic id -> the round chosen in its card, until the tab changes
 const rounds = new Map(); // round id -> round
 let section = SECTIONS[location.hash.slice(1)] ? location.hash.slice(1) : "art";
-let page = "review"; // or "tasks", "ideas"
+let page = "home"; // or "review", or one of PAGES
 let offline = false;
 let leaving = false;
 // Requests go out one after another, so a rating never overtakes a comment.
@@ -127,6 +131,7 @@ function load() {
       }
       serverDrafts = all.drafts;
       notes.set(all);
+      home.set(all);
       drawStatus(all);
     } catch {
       offline = true;
@@ -302,27 +307,30 @@ function showUndo(text, id, url = "/api/undo") {
 
 const notes = makeNotes({ get, post, upload, load, sendWaiting, showError, showUndo, showMessage, topicName, showTopic, showReview });
 
+const home = makeHome({ get, notes, showError, showReview, openPage });
+
 const inReview = part => part.topics.filter(TABS["To review"]).length;
 const toReview = () => Object.values(SECTIONS).reduce((sum, part) => sum + inReview(part), 0);
 
-// The navigation and, if one of them is open, the tasks or ideas page
+// The navigation and, if one of them is open, a page other than the review page
 function drawNotes() {
   const waiting = toReview();
-  const badges = { review: waiting, tasks: notes.waitingForYou() };
-  for (const [name, update] of pageButtons) update(name === page, badges[name] || "");
+  const badges = { review: waiting, tasks: notes.waiting().length };
+  const marked = UNDER_HOME.includes(page) ? "home" : page;
+  for (const [name, update] of pageButtons) update(name === marked, badges[name] || "");
   const unsent = waitingNotes().length > 0;
   $("#plus").classList.toggle("waiting", unsent);
   $("#plus").setAttribute("aria-label", unsent ? "Add. Some notes are not sent yet." : "Add");
   notes.draw(page, waiting);
+  home.draw(page, waiting);
 }
 
 // Shows what the address says
 function showPage() {
   const name = location.hash.slice(1);
-  page = name === "tasks" || name === "ideas" ? name : "review";
+  page = PAGES.includes(name) ? name : SECTIONS[name] ? "review" : "home";
   for (const part of ["#sections", "#tabs", "#search", "#page-review"]) $(part).hidden = page !== "review";
-  $("#page-tasks").hidden = page !== "tasks";
-  $("#page-ideas").hidden = page !== "ideas";
+  for (const other of PAGES) $(`#page-${other}`).hidden = page !== other;
   if (page !== "review") {
     // A hidden film would go on sounding. Music has the player bar, so it keeps playing.
     for (const video of $("#list").querySelectorAll("video")) video.pause();
@@ -336,11 +344,12 @@ function showPage() {
   } else {
     draw();
   }
+  home.open();
 }
 
 // A new entry in the browser history, so Back returns to the page before
 function openPage(hash) {
-  if (location.hash !== `#${hash}`) history.pushState(null, "", `#${hash}`);
+  if ((location.hash || "#home") !== `#${hash}`) history.pushState(null, "", `#${hash}`);
   turnPage();
 }
 
@@ -414,7 +423,7 @@ function openSection(name) {
   startAfresh();
 }
 
-const pageButtons = Object.entries({ review: "Review", tasks: "Tasks", ideas: "Ideas" })
+const pageButtons = Object.entries({ home: "Home", review: "Review", tasks: "Tasks", ideas: "Ideas" })
   .map(([name, label]) => [name, pressable($("#pages"), label, () => openPage(name === "review" ? section : name))]);
 $("#pages").append($("#plus"));
 $("#plus").onclick = () => notes.openAdd();

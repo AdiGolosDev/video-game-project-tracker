@@ -37,7 +37,7 @@ class Timeline:
     def reviews(db):
         """One line per topic and day, with the last verdict of each round."""
         places = {(row["area"], row["name"]): row for row in db.execute(
-            "SELECT pieces.area, pieces.name, rounds.number, topics.id AS topic, topics.name AS title FROM pieces "
+            "SELECT pieces.area, pieces.name, pieces.files, rounds.number, topics.id AS topic, topics.name AS title FROM pieces "
             "JOIN rounds ON rounds.id = pieces.round JOIN topics ON topics.id = rounds.topic")}
         lines = {}
 
@@ -58,7 +58,7 @@ class Timeline:
                 if line is None:
                     continue
                 if entry["rating"]:
-                    line["verdicts"].setdefault(number, {})[name] = [entry["rating"], entry["version"]]
+                    line["verdicts"].setdefault(number, {})[name] = (entry["rating"], entry["version"], entry["own"], places[entry["area"], name]["files"] != "{}")
                 if entry["comment"] and line not in touched:
                     line["comments"] += 1
                     touched.append(line)
@@ -72,10 +72,12 @@ class Timeline:
 
     @staticmethod
     def sum_up(number, said):
-        """{name: [rating, version]} of one round -> its most common verdict, and how many files got another one."""
-        ratings = [tuple(value) for value in said.values()]
-        common = max(ratings, key=ratings.count)
-        return {"round": number, "rating": common[0], "version": common[1], "others": len(ratings) - ratings.count(common)}
+        """{name: (rating, version, own, still there)} of one round -> its verdict, and how many files got another one."""
+        # Files that only the game uses now, or that are gone, had older verdicts under the same name
+        values = [value for value in said.values() if value[3]] or list(said.values())
+        whole = [value[:2] for value in values if not value[2]] or [value[:2] for value in values]
+        common = max(whole, key=whole.count)
+        return {"round": number, "rating": common[0], "version": common[1], "others": sum(value[:2] != common for value in values)}
 
     @staticmethod
     def notes(db):

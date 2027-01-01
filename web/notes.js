@@ -1,5 +1,5 @@
 // The tasks and ideas pages, the "+" dialog, the edit dialog and the notes of a review card. Used by app.js,
-// which does the loading and the requests. New notes go through outbox.js.
+// which does the loading and the requests. New notes go through outbox.js. home.js uses the small helpers too.
 import { day } from "/dialogs.js";
 import { addNote, dropNote, waitingNotes } from "/outbox.js";
 
@@ -9,10 +9,12 @@ const PHOTO_QUALITY = 0.85;
 const TEXT_KEY = "new-note"; // What was typed in the "+" dialog and not saved
 const AREA_KEY = "note-area";
 const PRIORITIES = { now: "Now", next: "Next", later: "Later" };
-const STATES = { todo: "to do" };
+export const STATES = { todo: "to do" };
+const KINDS = { task: "Task", idea: "Idea", question: "Question", decision: "Decision", milestone: "Milestone" };
 const RANK = Object.keys(PRIORITIES);
 
-const byPosition = (a, b) => (a.position ?? Infinity) - (b.position ?? Infinity);
+export const toReviewText = number => `${number} ${number === 1 ? "thing" : "things"} to review`;
+export const byPosition = (a, b) => (a.position ?? Infinity) - (b.position ?? Infinity);
 const byPriority = (a, b) => RANK.indexOf(a.priority) - RANK.indexOf(b.priority) || byPosition(a, b) || b.created - a.created;
 const byAge = (a, b) => b.created - a.created || byPosition(a, b);
 const byFinish = (a, b) => b.finished - a.finished;
@@ -27,17 +29,20 @@ const who = name => ({ user: "you", import: "your old notes" })[name] ?? name;
 function whatHappened(note, { kind, state }) {
   if (kind === "task") return "Now a task";
   if (state === "open") return note.state === "proposed" ? "Accepted" : "Back";
-  return { done: "Done", doing: "Started", todo: "Back to to-do", dropped: "Dropped", answered: "Answered" }[state] ?? "Saved";
+  return {
+    done: "Done", doing: "Started", todo: "Back to to-do", dropped: "Dropped", answered: "Answered",
+    now: "Started", planned: "Back to planned", replaced: "No longer true",
+  }[state] ?? "Saved";
 }
 
-function element(tag, text = "", kind = "") {
+export function element(tag, text = "", kind = "") {
   const made = document.createElement(tag);
   made.textContent = text;
   made.className = kind;
   return made;
 }
 
-function button(label, onclick, kind = "") {
+export function button(label, onclick, kind = "") {
   const made = element("button", label, kind);
   made.type = "button";
   made.onclick = onclick;
@@ -45,7 +50,7 @@ function button(label, onclick, kind = "") {
 }
 
 // Puts exactly these elements into the parent. What is already in place isn't touched.
-function arrange(parent, elements) {
+export function arrange(parent, elements) {
   const keep = new Set(elements);
   for (const child of [...parent.children]) if (!keep.has(child)) child.remove();
   elements.forEach((child, index) => {
@@ -54,7 +59,7 @@ function arrange(parent, elements) {
 }
 
 // A row of chips to pick from. options: [[value, label]]. The buttons are only made again when they change.
-function drawChips(parent, options, chosen, pick) {
+export function drawChips(parent, options, chosen, pick) {
   const names = JSON.stringify(options);
   if (parent.dataset.names !== names) {
     parent.dataset.names = names;
@@ -360,6 +365,9 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
   const reviewLine = button("", showReview, "review-line");
   pages.tasks.parts.waiting.box.append(reviewLine);
 
+  // What waits for him, in the order the tasks page and Home show it
+  const waiting = () => notes.filter(isWaiting).sort((a, b) => (a.kind === "question") - (b.kind === "question") || byPriority(a, b));
+
   // Which notes belong where, in their order
   function sorted(name) {
     const of = (test, order) => notes.filter(test).sort(order);
@@ -373,7 +381,7 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     const task = state => note => note.kind === "task" && note.state === state;
     const todo = of(task("todo"), byPriority);
     return {
-      waiting: of(isWaiting, (a, b) => (a.kind === "question") - (b.kind === "question") || byPriority(a, b)),
+      waiting: waiting(),
       doing: of(task("doing"), byPriority),
       ...Object.fromEntries(RANK.map(priority => [priority, todo.filter(note => note.priority === priority)])),
       questions: of(note => note.kind === "question" && note.state === "open" && !isWaiting(note), byPriority),
@@ -439,7 +447,7 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
       shown += size + line;
     }
     reviewLine.hidden = !toReview;
-    reviewLine.textContent = `${toReview} ${toReview === 1 ? "thing" : "things"} to review`;
+    reviewLine.textContent = toReviewText(toReview);
     page.empty.hidden = shown > 0;
     page.empty.textContent = words || page.area !== null ? "Nothing here matches." : "Nothing here.";
 
@@ -581,14 +589,18 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     const form = $("#note-form").content.cloneNode(true).firstElementChild;
     const find = selector => form.querySelector(selector);
     const { title, text, kind, area, priority, need, answer } = form.elements;
+    const decision = note.kind === "decision";
+    // These keep their kind
+    const fixed = decision || note.kind === "milestone";
     const photos = note.photos.map(name => ({ name, address: `/photo/${name}` }));
     let busy = false;
 
     title.value = note.title;
     text.value = note.text;
-    if (note.kind === "milestone") kind.add(new Option("Milestone", "milestone"));
+    if (fixed) kind.add(new Option(KINDS[note.kind], note.kind));
     kind.value = note.kind;
-    find(".kind").hidden = note.kind === "milestone";
+    find(".kind").hidden = fixed;
+    priority.closest("label").hidden = decision;
     const names = note.area && !areas.includes(note.area) ? [...areas, note.area] : areas;
     area.replaceChildren(new Option("None", ""), ...names.map(name => new Option(name, name)));
     area.value = note.area ?? "";
@@ -639,6 +651,7 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     }
     const own = {
       save, drawButtons, photos,
+      drop: { state: decision ? "replaced" : "dropped" },
       changed: () => JSON.stringify(read()) !== JSON.stringify(before) || photos.map(photo => photo.name).join() !== note.photos.join(),
     };
     form.onsubmit = event => {
@@ -670,8 +683,9 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     if (editing) release(editing.photos);
     editing = own;
     const picker = makePhotos(form, photos, message => { if (editing === own) showProblem(edit, message); }, drawButtons);
-    edit.querySelector("h2").textContent = { task: "Task", idea: "Idea", question: "Question", milestone: "Milestone" }[note.kind] ?? "Note";
-    editDrop.hidden = note.state === "dropped";
+    edit.querySelector("h2").textContent = KINDS[note.kind] ?? "Note";
+    editDrop.textContent = decision ? "No longer true" : "Drop";
+    editDrop.hidden = note.state === own.drop.state;
     showProblem(edit, "");
     edit.querySelector(".body").replaceWith(form);
     drawButtons();
@@ -688,7 +702,7 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
   }
 
   editSave.onclick = () => editing.save();
-  editDrop.onclick = () => editing.save({ state: "dropped" });
+  editDrop.onclick = () => editing.save(editing.drop);
   const mayClose = () => !editing.changed() || confirm("Throw away what you changed?");
   edit.querySelector("[data-close]").onclick = () => { if (mayClose()) edit.close(); };
   edit.oncancel = event => { if (!mayClose()) event.preventDefault(); };
@@ -700,8 +714,10 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
       areas = all.areas;
     },
     draw,
-    waitingForYou: () => notes.filter(isWaiting).length,
+    waiting,
+    change,
     fillTopic,
     openAdd,
+    openNote,
   };
 }
