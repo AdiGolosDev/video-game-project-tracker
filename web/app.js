@@ -1,9 +1,12 @@
-// The page itself: sections, tabs, cards, comments, ratings and the enlarged picture.
+// The page itself: loading, requests, errors, the undo bar, and the review page with its sections, tabs,
+// cards, comments, ratings and the enlarged picture.
 // zoom.js moves the enlarged picture, player.js plays the songs, film.js the films with sound effects,
-// dialogs.js holds the dialogs of a card.
+// dialogs.js holds the dialogs of a card, notes.js draws the tasks and ideas pages.
 import { count, day, roundName, showBelongs, showHistory, showRename, showSplit, VERDICTS } from "/dialogs.js";
 import { makeFilm } from "/film.js";
 import { makeZoom } from "/zoom.js";
+import { makeNotes } from "/notes.js";
+import { onOutbox, sendNotes, waitingNotes } from "/outbox.js";
 import { drawWave, now, pause, play, player, seek, setLoop, setOriginal, setVolume, waveform } from "/player.js";
 
 const $ = selector => document.querySelector(selector);
@@ -13,6 +16,8 @@ const PATIENCE_MS = 20000; // A phone that changes networks can leave a request 
 const SYNC_LATE = 15 * 60; // Seconds
 const DRAFT_MS = 500;
 const UNDO_MS = 10000;
+const MESSAGE_MS = 3000;
+const PHOTO_PATIENCE_MS = 60000;
 const NEWER = "A newer version just arrived. Look at it, then decide.";
 
 const used = item => ["finished-inuse", "in-game"].includes(item.folder);
@@ -50,6 +55,7 @@ const cards = new Map(); // topic id -> card
 const looking = new Map(); // topic id -> the round chosen in its card, until the tab changes
 const rounds = new Map(); // round id -> round
 let section = SECTIONS[location.hash.slice(1)] ? location.hash.slice(1) : "art";
+let page = "review"; // or "tasks", "ideas"
 let offline = false;
 let leaving = false;
 // Requests go out one after another, so a rating never overtakes a comment.
@@ -76,8 +82,8 @@ function queued(task) {
   return result;
 }
 
-async function request(url, options) {
-  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(PATIENCE_MS) });
+async function request(url, options, patience = PATIENCE_MS) {
+  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(patience) });
   if (response.status === 401) throw toLogin();
   if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? response.statusText);
   return response.json();
@@ -89,6 +95,11 @@ const post = (url, data) => queued(() => request(url, {
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(data),
 }));
+const upload = photo => queued(() => request("/api/photo", {
+  method: "POST",
+  headers: { "Content-Type": "image/jpeg" },
+  body: photo,
+}, PHOTO_PATIENCE_MS));
 
 // Sorting by hand. Typed text goes first, because rounds can be joined.
 async function act(url, data) {
@@ -115,6 +126,7 @@ function load() {
         }
       }
       serverDrafts = all.drafts;
+      notes.set(all);
       drawStatus(all);
     } catch {
       offline = true;
@@ -128,7 +140,21 @@ function load() {
     for (const entry of drafts.values()) if (entry.failed && rounds.has(entry.number)) sendDraft(entry);
     draw();
     if (large.open) drawLarge();
+    sendWaiting();
   }).catch(console.error);
+}
+
+// Sends the notes that still wait on this device, and loads again if one arrived
+async function sendWaiting() {
+  const before = waitingNotes().map(note => note.key);
+  if (!before.length) return;
+  try {
+    await sendNotes();
+    const left = new Set(waitingNotes().map(note => note.key));
+    if (before.some(key => !left.has(key))) load();
+  } catch (problem) {
+    console.error(problem);
+  }
 }
 
 function ago(seconds) {
@@ -241,17 +267,27 @@ function adoptStored() {
 // ---------- The undo bar ----------
 
 let undoTimer = null;
-function showUndo(text, id) {
+function showBar(text, time, ...buttons) {
   const label = document.createElement("span");
-  const button = document.createElement("button");
   label.textContent = text;
+  $("#undo").replaceChildren(label, ...buttons);
+  $("#undo").hidden = false;
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(() => { $("#undo").hidden = true; }, time);
+}
+
+const showMessage = text => showBar(text, MESSAGE_MS);
+
+// url: "/api/undo" for a verdict or comment, "/api/note/undo" for a note
+function showUndo(text, id, url = "/api/undo") {
+  const button = document.createElement("button");
   button.textContent = "Undo";
   button.onclick = async () => {
     button.disabled = true;
     clearTimeout(undoTimer);
     try {
       flushDrafts(); // The server puts the comment back in front of what is typed now
-      await post("/api/undo", { number: id });
+      await post(url, { number: id });
       showError("");
       await load();
     } catch (problem) {
@@ -259,10 +295,87 @@ function showUndo(text, id) {
     }
     if (button.isConnected) $("#undo").hidden = true; // Not a newer bar
   };
-  $("#undo").replaceChildren(label, button);
-  $("#undo").hidden = false;
-  clearTimeout(undoTimer);
-  undoTimer = setTimeout(() => { $("#undo").hidden = true; }, UNDO_MS);
+  showBar(text, UNDO_MS, button);
+}
+
+// ---------- The pages ----------
+
+const notes = makeNotes({ get, post, upload, load, sendWaiting, showError, showUndo, showMessage, topicName, showTopic, showReview });
+
+const inReview = part => part.topics.filter(TABS["To review"]).length;
+const toReview = () => Object.values(SECTIONS).reduce((sum, part) => sum + inReview(part), 0);
+
+// The navigation and, if one of them is open, the tasks or ideas page
+function drawNotes() {
+  const waiting = toReview();
+  const badges = { review: waiting, tasks: notes.waitingForYou() };
+  for (const [name, update] of pageButtons) update(name === page, badges[name] || "");
+  const unsent = waitingNotes().length > 0;
+  $("#plus").classList.toggle("waiting", unsent);
+  $("#plus").setAttribute("aria-label", unsent ? "Add. Some notes are not sent yet." : "Add");
+  notes.draw(page, waiting);
+}
+
+// Shows what the address says
+function showPage() {
+  const name = location.hash.slice(1);
+  page = name === "tasks" || name === "ideas" ? name : "review";
+  for (const part of ["#sections", "#tabs", "#search", "#page-review"]) $(part).hidden = page !== "review";
+  $("#page-tasks").hidden = page !== "tasks";
+  $("#page-ideas").hidden = page !== "ideas";
+  if (page !== "review") {
+    // A hidden film would go on sounding. Music has the player bar, so it keeps playing.
+    for (const video of $("#list").querySelectorAll("video")) video.pause();
+    large.close();
+    $("#sheet").close();
+  }
+  if (SECTIONS[name] && name !== section) {
+    section = name;
+    drawTabs();
+    startAfresh();
+  } else {
+    draw();
+  }
+}
+
+// A new entry in the browser history, so Back returns to the page before
+function openPage(hash) {
+  if (location.hash !== `#${hash}`) history.pushState(null, "", `#${hash}`);
+  turnPage();
+}
+
+// Another page starts at the top
+function turnPage() {
+  showPage();
+  scrollTo(0, 0);
+}
+
+// To the first section that has something to review
+function showReview() {
+  const name = Object.keys(SECTIONS).find(other => inReview(SECTIONS[other])) ?? section;
+  SECTIONS[name].tab = "To review";
+  openPage(name);
+  drawTabs();
+  startAfresh();
+}
+
+const areaOf = id => Object.keys(SECTIONS).find(name => SECTIONS[name].topics.some(topic => topic.id === id));
+
+function topicName(id) {
+  return SECTIONS[areaOf(id)]?.topics.find(topic => topic.id === id).name;
+}
+
+function showTopic(id) {
+  const name = areaOf(id);
+  if (!name) return;
+  SECTIONS[name].tab = "All";
+  $("#search").value = "";
+  openPage(name);
+  drawTabs();
+  startAfresh();
+  const card = cards.get(id)?.element;
+  // Below what stays at the top: the header, or on a phone only the sections
+  if (card) scrollBy(0, card.getBoundingClientRect().top - ($("header").offsetHeight || $("#sections").offsetHeight) - 12);
 }
 
 // ---------- Sections, tabs and the list ----------
@@ -301,6 +414,10 @@ function openSection(name) {
   startAfresh();
 }
 
+const pageButtons = Object.entries({ review: "Review", tasks: "Tasks", ideas: "Ideas" })
+  .map(([name, label]) => [name, pressable($("#pages"), label, () => openPage(name === "review" ? section : name))]);
+$("#pages").append($("#plus"));
+$("#plus").onclick = () => notes.openAdd();
 const sectionButtons = Object.entries(SECTIONS).map(([name, part]) => [name, pressable($("#sections"), part.label, () => openSection(name))]);
 let tabButtons = [];
 function drawTabs() {
@@ -315,9 +432,11 @@ function matches(topic, words) {
 }
 
 function draw() {
+  drawNotes();
+  if (page !== "review") return; // Hidden cards can't measure anything
   const { topics, tab } = SECTIONS[section];
   const size = (list, name) => list.filter(TABS[name]).length;
-  for (const [name, update] of sectionButtons) update(name === section, size(SECTIONS[name].topics, "To review") || "");
+  for (const [name, update] of sectionButtons) update(name === section, inReview(SECTIONS[name]) || "");
   for (const [name, update] of tabButtons) update(name === tab, size(topics, name));
 
   const list = $("#list");
@@ -391,6 +510,11 @@ function makePicture(stage, setDetail) {
     image.title = "Click to enlarge";
     image.onload = () => {
       if (newSource !== source) return;
+      // Loaded while another page is open: there is no room to measure, so the next refresh does it again
+      if (!stage.clientWidth) {
+        source = undefined;
+        return;
+      }
       drawn = source;
       shownState = item.state;
       // Whole-number zoom keeps all pixels the same size. Big images shrink.
@@ -613,6 +737,7 @@ function makeCard(area) {
   more.main.onclick = () => sort(more.main, "/api/main", { number: round.id, name: item.name });
   more.belongs.onclick = () => showBelongs(round, SECTIONS[area].topics.filter(other => other.id !== topic.id), act);
   more.split.onclick = () => showSplit(round, act);
+  more.note.onclick = () => notes.openAdd(topic);
   if (area !== "art") more.main.textContent = "Use this file as the main one";
 
   function drawStrip() {
@@ -716,6 +841,7 @@ function makeCard(area) {
     find(".updated").hidden = !item.changed_since_rating;
     drawHint();
     drawLast();
+    notes.fillTopic(find(".topic-notes"), topic.id);
 
     const onlyUsed = name ? used(item) : round.pieces.every(used);
     find(".scope").hidden = round.pieces.length < 2;
@@ -887,9 +1013,15 @@ addEventListener("keydown", event => {
 });
 
 $("#search").oninput = draw;
+addEventListener("popstate", turnPage);
+history.scrollRestoration = "manual";
+onOutbox(drawNotes);
+// The page ends above the player, the undo bar and errors
+new ResizeObserver(() => document.documentElement.style.setProperty("--bottom", `${$("#bottom").offsetHeight}px`)).observe($("#bottom"));
 // Warn before closing the page while typed text isn't on the server yet.
 addEventListener("beforeunload", event => { if (drafts.size && !leaving) event.preventDefault(); });
 // Browsers slow down timers of hidden tabs, so catch up when the user returns.
 addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 drawTabs();
+showPage();
 keepFresh();
