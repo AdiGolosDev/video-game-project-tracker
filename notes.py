@@ -167,6 +167,8 @@ class Notes:
         # The last word is his, whichever command asks for it
         if who.startswith("agent") and (after["kind"] == "milestone" or after["kind"] == "phase" and after["state"] in ("done", "dropped")):
             raise Refused("Only the user decides this, on the tracker's page.")
+        if who.startswith("agent") and before and before["state"] == "waiting" and after["state"] != "waiting":
+            raise Refused(f"#{before['id']} waits for the user. Only he takes it off his list, with Done or Send back.")
         after = {**after, "changed": now}
         if before is None or after["state"] != before["state"]:
             finished = after["state"] in FINISHED

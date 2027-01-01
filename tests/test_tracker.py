@@ -1094,6 +1094,14 @@ class AgentTest(TrackerTest):
         self.assertEqual(newest, self.store.timeline.newest_session())
         self.assertIn("Since", self.brief()[0])
         self.assertIn("since the last planner session", self.brief()[0])
+        # Only he takes it off his list
+        self.assertIn("REFUSED", self.tracker("report", "--did", "x", "--next", "x", "--nothing-to-test", "--phase", one, "--role", "planner", works=False))
+        self.assertEqual((everything, newest), (self.store.notes.all(), self.store.timeline.newest_session()))
+        self.tracker("report", "--did", "a thinner one", "--next", "floor", "--phase", one, "--role", "planner")
+        self.assertEqual(everything, self.store.notes.all())
+        for state in ("doing", "built", "planned"):
+            with self.assertRaises(Refused):
+                self.store.notes.change(int(one), {"state": state}, who="agent planner")
         # He isn't happy yet, and says why
         self.store.notes.change(int(one), {"state": "doing", "answer": "I fell through\nthe left one"})
         self.assertRegex(self.brief()[0], f'HIM .*, sent back #{one} "Walls": "I fell through the left one"')
