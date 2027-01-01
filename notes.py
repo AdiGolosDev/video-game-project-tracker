@@ -133,6 +133,8 @@ class Notes:
                 if not isinstance(value, str) or len(value) > longest:
                     raise Refused("This text is too long.")
                 values[field] = value.strip() or (None if field in ("need", "answer", "area") else "")
+        if before and kind == "question" and values.get("answer") and values.get("state", before["state"]) == "open":
+            values["state"] = "answered"  # Also if he typed it under "Change"
         if "title" in values and not values["title"]:
             raise Refused("Write something first.")
         if values.get("milestone") is not None and not db.execute(

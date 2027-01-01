@@ -753,7 +753,7 @@ class NotesTest(TrackerTest):
         self.sync()
         status = (self.game / "viewer/tracker-status.md").read_text()
         self.assertIn('OLD NOTES #2 "Draw the slime", no area, next', status)
-        self.assertIn('## Milestone\n#1 "First level", next, not started, 0 of its 1 tasks done', status)
+        self.assertIn('## In short\nMilestone #1 "First level", next, not started, 0 of its 1 tasks done', status)
 
     def test_photos_lose_their_notes_and_have_backups(self):
         name = self.store.notes.add_photo(jpeg())
@@ -978,6 +978,41 @@ class AgentTest(TrackerTest):
         # If he edits it, the words are his
         self.store.notes.change(int(number), {"title": "Mine now", "text": "first\nsecond"})
         self.assertIn("HIM | second", self.tracker("show", "note", number))
+
+    def test_the_brief_starts_short_and_says_what_changed(self):
+        notes = self.store.notes
+        self.rate("art", "enemies/slime", "keep-working", comment="rounder")
+        one = notes.add("key-of-the-user1", "Draw a hat\nwith a feather", kind="task")
+        notes.change(one, {"area": "Art"})
+        two = notes.add("key-of-the-user2", "Sing")
+        with self.store.change() as db:  # Long ago
+            db.execute("UPDATE note_log SET at = at - 9e6 WHERE note = ?", (two,))
+        notes.change(two, {"area": "Music", "priority": "now"})
+        notes.change(two, {"text": "in the bath"})
+        lines = self.brief()[0].splitlines()
+        self.assertEqual(lines[4:8], ["## In short", "No milestone is running or next.",
+                                      "Waits for him: 2. New from him: 1 comment, 2 verdicts, 1 new task.", ""])
+        self.assertTrue(any(line.endswith(f'new task #{one} "Draw a hat": "with a feather"') for line in lines), lines)
+        self.assertTrue(any(line.endswith(f'changed #{two} "Sing" (text, area: Music, priority: now): "in the bath"') for line in lines), lines)
+
+    def test_an_answer_counts_wherever_it_is_typed(self):
+        notes = self.store.notes
+        number = int(self.number(self.tracker_fast("add", "question", "Which pets?", "--role", "planner")))
+        notes.change(number, {"answer": "cat and owl", "area": "Game"})
+        note = next(note for note in notes.all() if note["id"] == number)
+        self.assertEqual((note["state"], note["finished_by"]), ("answered", "user"))
+        self.assertIn(f'answered #{number} "Which pets?": "cat and owl"', self.brief()[0])
+        notes.change(number, {"state": "open"})
+        notes.change(number, {"title": "Which pets count?"})  # Asked again: the old answer doesn't answer it
+        self.assertEqual(next(note for note in notes.all() if note["id"] == number)["state"], "open")
+        notes.change(number, {"answer": "cat, owl and duck"})
+        self.assertEqual(next(note for note in notes.all() if note["id"] == number)["state"], "answered")
+        with self.store.change() as db:  # As it was saved before this was fixed
+            db.execute("UPDATE notes SET state = 'open' WHERE id = ?", (number,))
+            db.execute("UPDATE note_log SET undone = 1 WHERE note = ? AND before IS NOT NULL AND id < (SELECT MAX(id) FROM note_log)", (number,))
+            db.execute("UPDATE note_log SET after = json_set(after, '$.state', 'open') WHERE id = (SELECT MAX(id) FROM note_log)")
+        text = self.brief()[0]
+        self.assertIn(f'changed #{number} "Which pets count?" (answer), answer: "cat, owl and duck"', text)
 
     def test_two_sessions_at_once_miss_nothing(self):
         self.rate("art", "enemies/slime", "keep-working", comment="one")
