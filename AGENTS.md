@@ -26,6 +26,10 @@ If `TRACKER_HANDOFF.md` exists in this folder, read it first. It is private and 
 - A rating belongs to the exact version the user saw. A newer version needs a new review.
 - Only the user can rate, approve ideas and sign off milestones. The server refuses these from an agent's key.
 
+## Who does what
+- Well-described, low-risk work (layout, styling, simple pages, tests, docs) goes to the `builder` agent as one clear brief: what to change, which files, which tests.
+- The main agent does login, file access, sync, moving files, history and restoring itself. It reviews every change by the builder before committing.
+
 ## Code
 - Python standard library, SQLite and plain JavaScript. No framework and no build step.
 - Project name, folders and sections come from a settings file.
