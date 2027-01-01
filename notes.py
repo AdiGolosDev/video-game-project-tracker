@@ -1,4 +1,4 @@
-"""Tasks, ideas, questions, decisions and milestones. One table, because one often turns into another.
+"""Tasks, ideas, questions, decisions, milestones and their phases. One table, because one often turns into another.
 
 Nothing is deleted: what he doesn't want is dropped. Every change is logged with the state before it, for undo
 and for the timeline. `who` is "user", "import" or later the name of an agent.
@@ -18,11 +18,13 @@ STATES = {
     "question": ("open", "answered", "dropped"),
     "decision": ("stands", "replaced"),
     "milestone": ("planned", "next", "now", "waiting", "done", "dropped"),
+    "phase": ("planned", "doing", "built", "waiting", "done", "dropped"),  # built: finished, but nothing for him to test
 }
 FINISHED = ("done", "dropped", "answered", "replaced")
 PRIORITIES = ("now", "next", "later")
 USER = "user"
 LONGEST_TITLE = 200
+LONGEST_NEED = 1000
 LONGEST_TEXT = 20_000
 LONGEST_PHOTO = 4_000_000
 PHOTO_NAME = re.compile(r"[0-9a-f]{32}\.jpg")
@@ -96,24 +98,31 @@ class Notes:
             text = rest if isinstance(text, str) else text
         values["text"] = text
         with self.store.change(revision=False) as db:
-            known = db.execute("SELECT id FROM notes WHERE key = ?", (key,)).fetchone()
-            if known:
-                return known["id"]  # It arrived before, only the answer got lost
-            now = time.time()
-            note = {"key": key, "made_by": who, "idea_of": values.pop("idea_of", None), "source": values.pop("source", None),
-                    "position": values.pop("position", None), "created": now, "priority": "next"}
-            return self.save(db, None, note | self.checked(db, values, note), who, now)[0]
+            return self.add_in(db, key, values, who)
+
+    def add_in(self, db, key, values, who):
+        """The same as part of a bigger change. Everything that is given stands in values."""
+        known = db.execute("SELECT id FROM notes WHERE key = ?", (key,)).fetchone()
+        if known:
+            return known["id"]  # It arrived before, only the answer got lost
+        now, values = time.time(), {"text": "", **values}
+        note = {"key": key, "made_by": who, "idea_of": values.pop("idea_of", None), "source": values.pop("source", None),
+                "position": values.pop("position", None), "created": now, "priority": "next"}
+        return self.save(db, None, note | self.checked(db, values, note), who, now)[0]
 
     def change(self, number, changes, who=USER):
         """Returns the id of the log line, for undo."""
         if not isinstance(changes, dict) or set(changes) - set(FIELDS):
             raise Refused("This can't be changed.")
         with self.store.change(revision=False) as db:
-            row = db.execute("SELECT * FROM notes WHERE id = ?", (number,)).fetchone()
-            if row is None:
-                raise Refused("This entry is gone. Reload the page.")
-            before = dict(row)
-            return self.save(db, before, before | self.checked(db, changes, before), who, time.time())[1]
+            return self.change_in(db, number, changes, who)
+
+    def change_in(self, db, number, changes, who):
+        row = db.execute("SELECT * FROM notes WHERE id = ?", (number,)).fetchone()
+        if row is None:
+            raise Refused("This entry is gone. Reload the page.")
+        before = dict(row)
+        return self.save(db, before, before | self.checked(db, changes, before), who, time.time())[1]
 
     def checked(self, db, values, before):
         """Returns the values as they are saved, or refuses."""
@@ -127,7 +136,7 @@ class Notes:
             raise Refused(f"This can't be {values['state']}.")
         if values.get("priority", "next") not in PRIORITIES:
             raise Refused("Unknown priority.")
-        for field, longest in (("title", LONGEST_TITLE), ("text", LONGEST_TEXT), ("need", LONGEST_TITLE), ("answer", LONGEST_TEXT), ("area", 50)):
+        for field, longest in (("title", LONGEST_TITLE), ("text", LONGEST_TEXT), ("need", LONGEST_NEED), ("answer", LONGEST_TEXT), ("area", 50)):
             if field in values:
                 value = "" if values[field] is None else values[field]
                 if not isinstance(value, str) or len(value) > longest:
@@ -142,6 +151,8 @@ class Notes:
         if values.get("milestone") is not None and not db.execute(
                 "SELECT 1 FROM notes WHERE id = ? AND kind = 'milestone'", (values["milestone"],)).fetchone():
             raise Refused("This milestone is gone. Reload the page.")
+        if kind == "phase" and values.get("milestone", before.get("milestone")) is None:
+            raise Refused("A phase belongs to a milestone.")
         if values.get("topic") is not None and not db.execute("SELECT 1 FROM topics WHERE id = ?", (values["topic"],)).fetchone():
             raise Refused("This topic is gone. Reload the page.")
         if "photos" in values:
@@ -153,6 +164,9 @@ class Notes:
 
     @staticmethod
     def save(db, before, after, who, now):
+        # The last word is his, whichever command asks for it
+        if who.startswith("agent") and (after["kind"] == "milestone" or after["kind"] == "phase" and after["state"] in ("done", "dropped")):
+            raise Refused("Only the user decides this, on the tracker's page.")
         after = {**after, "changed": now}
         if before is None or after["state"] != before["state"]:
             finished = after["state"] in FINISHED
@@ -197,19 +211,32 @@ class Notes:
 
     def import_all(self, entries, trial):
         """Fills in entries from a list: [{key, kind, title, ...}]. A milestone is given by its key, a topic as "area/name".
-        Entries that are already there stay as they are. Returns what it does as lines of text."""
-        lines, numbers = [], {}
+        Entries that are already there stay as they are. Only with "update" they get a new text, or a task becomes a phase.
+        Returns what it does as lines of text."""
+        lines = []
+
+        def milestone(key):
+            row = db.execute("SELECT id FROM notes WHERE key = ? AND kind = 'milestone'", ("import/" + key,)).fetchone()
+            if row is None:
+                raise Refused(f"There is no milestone {key}. Nothing was changed.")
+            return row["id"]
+
         with self.store.change(keep=not trial, revision=False) as db:
             now = time.time()
             for position, entry in enumerate(entries, 1):
                 entry = dict(entry)
                 key = "import/" + entry.pop("key")
-                known = db.execute("SELECT id FROM notes WHERE key = ?", (key,)).fetchone()
-                if known:
-                    numbers[key] = known["id"]
+                known = db.execute("SELECT * FROM notes WHERE key = ?", (key,)).fetchone()
+                update = entry.pop("update", False)
+                if known and not update:
                     continue
+                if update and not known:
+                    raise Refused(f"There is no entry {key} to update. Nothing was changed.")
                 if entry.get("milestone"):
-                    entry["milestone"] = numbers["import/" + entry["milestone"]]
+                    entry["milestone"] = milestone(entry["milestone"])
+                if update:
+                    lines += self.update_imported(db, dict(known), entry, position, now)
+                    continue
                 if entry.get("topic"):
                     area, _, name = entry["topic"].partition("/")
                     found = db.execute("SELECT id FROM topics WHERE area = ? AND name = ?", (area, name)).fetchall()
@@ -219,6 +246,27 @@ class Notes:
                 note = {"key": key, "made_by": "import", "idea_of": entry.pop("idea_of", None), "source": entry.pop("source", None),
                         "position": position, "created": now, "priority": "next", "text": ""}
                 note |= self.checked(db, entry, note)
-                numbers[key] = self.save(db, None, note, "import", now)[0]
+                self.save(db, None, note, "import", now)
                 lines.append(f"{note['kind']}, {note['state']}: {note['title']}")
         return lines
+
+    def update_imported(self, db, known, entry, position, now):
+        """Another text, or a task that becomes a phase: number, history and what waits for him stay."""
+        if set(entry) - {"text", "kind", "milestone"} or entry.get("kind", "phase") != "phase" or "kind" in entry and known["kind"] not in ("task", "phase"):
+            raise Refused(f"#{known['id']}: an update changes the text, or turns a task into a phase. Nothing was changed.")
+        new, what = {}, []
+        if "text" in entry and entry["text"].strip() != known["text"]:
+            wrote = [row["who"] for row in db.execute("SELECT who, before, after FROM note_log WHERE note = ? AND NOT undone ORDER BY id", (known["id"],))
+                     if json.loads(row["before"] or "{}").get("text") != json.loads(row["after"])["text"]]
+            if wrote[-1:] == [USER]:
+                raise Refused(f"#{known['id']}: he wrote this text himself. Nothing was changed.")
+            new["text"] = entry["text"]
+            what.append("new text")
+        if "kind" in entry and known["kind"] == "task":
+            new |= {"kind": "phase", "state": {"todo": "planned"}.get(known["state"], known["state"]), "milestone": entry.get("milestone", known["milestone"])}
+            what.append(f"task becomes a phase, {new['state']}")
+        if not new:
+            return []
+        place = {"position": position} if "kind" in new else {}
+        self.save(db, known, known | self.checked(db, new, known) | place, "import", now)
+        return [f"#{known['id']} {known['title']}: {' and '.join(what)}"]

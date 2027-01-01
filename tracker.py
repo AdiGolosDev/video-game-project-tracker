@@ -34,7 +34,9 @@ from store import Store
 
 SETTINGS = Path("~/.config/game-tracker/settings.toml")
 DEFAULTS = {"project": "My game", "data": "~/game-tracker-data", "listen": "0.0.0.0", "port": 8765, "low_space_gb": 20,
-            "allow_this_computer": False, "areas": ["Game", "Art", "Music"]}
+            "allow_this_computer": False, "areas": ["Game", "Art", "Music"],
+            "roles": ["planner", "art", "music", "builder", "other"], "reader_roles": ["builder"],
+            "role_first": {"art": ["art"], "music": ["music", "effects"]}}
 
 
 def load_settings(file):

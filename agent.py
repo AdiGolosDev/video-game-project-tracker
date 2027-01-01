@@ -5,6 +5,7 @@ It talks to the server over an ssh key of its own, which can do nothing but this
 the last copy and keeps what an agent wanted to write until the server can be reached.
 """
 
+import contextlib
 import json
 import secrets
 import subprocess
@@ -17,7 +18,7 @@ import connection
 import sync
 
 SETTINGS = sync.SETTINGS
-WRITING = ("add", "start", "hand", "done", "round", "note")
+WRITING = ("add", "start", "hand", "done", "round", "report")
 
 
 class Refused(Exception):
@@ -154,11 +155,18 @@ def main():
     try:
         flush(settings)
         text = ask(settings, words)
+        if words[0] == "news" and "\nSEEN " in text:
+            # Only now that it has arrived. If this fails, the same news come again, and none gets lost
+            text, _, seen = text.rstrip("\n").rpartition("\nSEEN ")
+            show(text)
+            with contextlib.suppress(Refused, connection.Unreachable, subprocess.TimeoutExpired):
+                ask(settings, ["seen", *seen.split()])
+            return 0
     except Refused as problem:
         show(f"REFUSED: {problem}")
         return 1
     except (connection.Unreachable, subprocess.TimeoutExpired) as problem:
-        show(copy(settings, problem))
+        show(f"{explain(problem)}, so there may be news." if words[0] == "news" else copy(settings, problem))
         return 0
     show("\n".join([*(refused_before(settings, role_of(words)) if words[0] == "brief" else []), text]))
     return 0

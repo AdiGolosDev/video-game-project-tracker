@@ -17,7 +17,11 @@ Settings: [settings.example.toml](settings.example.toml) and [sync.example.toml]
 
 ## Agents
 
-`agent.py` is the command agents use on the computer with the game (call it `tracker`). `tracker brief --role planner` prints a short text: what you said since their last session, what waits for you, and what is open. They can add tasks, propose ideas, hand things to you and say what is new in a round. They can't approve, answer or finish anything for you, because the server has no command for it.
+`agent.py` is the command agents use on the computer with the game (call it `tracker`). `tracker brief --role planner` prints a short text: what you said since their last session, what waits for you, and what is open. They can add tasks and the phases of a milestone, propose ideas, hand things to you and say what is new in a round. They can't approve, answer or sign off anything for you: the server refuses it.
+
+After a phase or at the end of a session an agent reports with one command: what it did, problems, what you should test, what is next. The test then waits for you, and you say "Done" or send it back with a few words. Files, verdicts and commits arrive by themselves. If there are commits without a report, the page says so. When you tell an agent to check the tracker, `tracker news ID` shows only what is new since it last looked.
+
+The names of the roles stand in the server's settings (see `settings.example.toml`).
 
 They get an ssh key of their own that can do nothing else. Make one with `ssh-keygen -t ed25519 -N "" -f ~/.config/game-tracker/agent_key`, and add this line to `~/.ssh/authorized_keys` on the server, with the content of `agent_key.pub` at the end:
 

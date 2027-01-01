@@ -187,8 +187,7 @@ class Handler(BaseHTTPRequestHandler):
             days = self.server.store.timeline.days(before if re.fullmatch(r"\d{4}-\d\d-\d\d", before) else None)
             self.reply_cached(json.dumps(days, ensure_ascii=False).encode(), "application/json")
         elif path == "/api/brief":
-            days = {"1": 1, "3": 3, "7": 7}.get(parse_qs(address.query).get("days", [""])[0], 3)
-            text = agents.Agents(self.server.store, self.server.settings).text(time.time() - days * 86400, f"the last {days} days")
+            text = agents.Agents(self.server.store, self.server.settings).text(time.time() - agents.FIRST_DAYS * 86400, f"the last {agents.FIRST_DAYS} days")
             self.reply_json(200, {"text": text})
         elif re.fullmatch(r"/old/\d{1,15}", path):
             self.send_old(int(path.removeprefix("/old/")), parse_qs(address.query))

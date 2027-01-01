@@ -10,7 +10,7 @@ const TEXT_KEY = "new-note"; // What was typed in the "+" dialog and not saved
 const AREA_KEY = "note-area";
 const PRIORITIES = { now: "Now", next: "Next", later: "Later" };
 export const STATES = { todo: "to do" };
-const KINDS = { task: "Task", idea: "Idea", question: "Question", decision: "Decision", milestone: "Milestone" };
+const KINDS = { task: "Task", idea: "Idea", question: "Question", decision: "Decision", milestone: "Milestone", phase: "Phase" };
 const RANK = Object.keys(PRIORITIES);
 
 export const toReviewText = number => `${number} ${number === 1 ? "thing" : "things"} to review`;
@@ -19,7 +19,9 @@ const byPriority = (a, b) => RANK.indexOf(a.priority) - RANK.indexOf(b.priority)
 const byAge = (a, b) => b.created - a.created || byPosition(a, b);
 const byFinish = (a, b) => b.finished - a.finished;
 
-const isWaiting = note => note.kind === "task" && note.state === "waiting"
+export const signedOff = title => confirm(`Is ${title} finished? This is your sign-off.`);
+
+const isWaiting = note => ["task", "phase"].includes(note.kind) && note.state === "waiting"
   || note.kind === "milestone" && (note.state === "waiting" || note.state === "next" && Boolean(note.need))
   || note.kind === "question" && note.state === "open" && note.priority === "now";
 const isOpen = note => note.kind === "task" ? !["done", "dropped"].includes(note.state)
@@ -29,6 +31,7 @@ const who = name => ({ user: "you", import: "your old notes" })[name] ?? name;
 function whatHappened(note, { kind, state }) {
   if (kind === "task") return "Now a task";
   if (state === "open") return note.state === "proposed" ? "Accepted" : "Back";
+  if (note.kind === "phase" && state === "doing") return "Sent back";
   return {
     done: "Done", doing: "Started", todo: "Back to to-do", dropped: "Dropped", answered: "Answered",
     now: "Started", planned: "Back to planned", replaced: "No longer true",
@@ -185,16 +188,28 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     let busy = false;
 
     opener.append(title, meta, text);
-    field.placeholder = "Your answer";
-    field.setAttribute("aria-label", "Your answer");
     field.maxLength = 20000;
     form.hidden = true;
     form.append(field, save);
     card.append(opener, need, said, form, actions);
 
+    // Only a question needs words: "Send back" may be saved with an empty box
     function drawBusy() {
       for (const other of actions.children) other.disabled = busy;
-      save.disabled = busy || !field.value.trim();
+      save.disabled = busy || note.kind === "question" && !field.value.trim();
+    }
+
+    function toggleForm(start) {
+      form.hidden = !form.hidden;
+      if (form.hidden) return;
+      if (!field.value) field.value = start;
+      drawBusy();
+      field.focus();
+    }
+
+    function closeForm() {
+      form.hidden = true;
+      field.value = "";
     }
 
     async function act(changes, after) {
@@ -214,27 +229,26 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     field.oninput = drawBusy;
     form.onsubmit = event => {
       event.preventDefault();
-      if (!field.value.trim()) return;
-      act({ answer: field.value, state: "answered" }, () => {
-        form.hidden = true;
-        field.value = "";
-      });
+      const written = field.value.trim() ? { answer: field.value } : null;
+      if (note.kind !== "question") act({ ...written, state: note.kind === "phase" ? "doing" : "todo" }, closeForm);
+      else if (written) act({ ...written, state: "answered" }, closeForm);
     };
 
     const to = (label, changes) => button(label, () => act(changes));
     function makeActions(place) {
       const { kind } = note;
       if ((place === "waiting" || place === "questions") && kind === "question") {
-        return [button("Answer", () => {
-          form.hidden = !form.hidden;
-          if (form.hidden) return;
-          if (!field.value) field.value = note.answer ?? ""; // Saved while the question stayed open
-          drawBusy();
-          field.focus();
-        })];
+        // It starts with what was saved while the question stayed open
+        return [button("Answer", () => toggleForm(note.answer ?? ""))];
       }
       if (kind === "milestone") return [];
-      if (place === "waiting" || place === "doing") return [to("Done", { state: "done" }), to("Back to to-do", { state: "todo" })];
+      if (place === "waiting") {
+        return [button("Done", () => {
+          const written = field.value.trim() ? { answer: field.value } : null;
+          if (kind !== "phase" || signedOff(note.title)) act({ ...written, state: "done" }, closeForm);
+        }), button("Send back", () => toggleForm(""))];
+      }
+      if (place === "doing") return [to("Done", { state: "done" }), to("Back to to-do", { state: "todo" })];
       if (RANK.includes(place)) return [to("Start", { state: "doing" }), to("Done", { state: "done" })];
       if (place === "proposed") return [to("Yes", { state: "open" }), to("Make it a task", { kind: "task" }), to("No", { state: "dropped" })];
       if (place === "open") return [to("Make it a task", { kind: "task" }), to("Drop", { state: "dropped" })];
@@ -252,6 +266,7 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
         note.kind === "task" && PRIORITIES[note.priority],
         note.kind === "question" && "question",
         note.kind === "milestone" && "milestone",
+        note.kind === "phase" && "phase",
         note.milestone !== null && titleOf(note.milestone),
         note.idea_of && (note.idea_of === "user" ? "your idea" : "idea of an agent"),
         finished && day(note.finished),
@@ -261,11 +276,16 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
       text.hidden = !note.text;
       need.textContent = note.need ?? "";
       need.hidden = place !== "waiting" || !note.need;
-      said.textContent = note.answer ? `Answer: ${note.answer}` : "";
+      said.textContent = note.answer ? `${["task", "phase"].includes(note.kind) ? "You said" : "Answer"}: ${note.answer}` : "";
       said.hidden = !note.answer;
       const wanted = `${place} ${note.kind}`;
       if (shown !== wanted) {
         shown = wanted;
+        const label = note.kind === "question" ? "Your answer" : "What should they know?";
+        field.placeholder = label;
+        field.setAttribute("aria-label", label);
+        // "What should they know?" belongs to a waiting card only
+        if (note.kind !== "question" && place !== "waiting") form.hidden = true;
         actions.replaceChildren(...makeActions(place));
       }
       drawBusy();
@@ -594,7 +614,7 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     const { title, text, kind, area, priority, need, answer } = form.elements;
     const decision = note.kind === "decision";
     // These keep their kind
-    const fixed = decision || note.kind === "milestone";
+    const fixed = decision || ["milestone", "phase"].includes(note.kind);
     const photos = note.photos.map(name => ({ name, address: `/photo/${name}` }));
     let busy = false;
 
@@ -603,7 +623,7 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     if (fixed) kind.add(new Option(KINDS[note.kind], note.kind));
     kind.value = note.kind;
     find(".kind").hidden = fixed;
-    priority.closest("label").hidden = decision;
+    priority.closest("label").hidden = decision || note.kind === "phase";
     const names = note.area && !areas.includes(note.area) ? [...areas, note.area] : areas;
     area.replaceChildren(new Option("None", ""), ...names.map(name => new Option(name, name)));
     area.value = note.area ?? "";
@@ -612,7 +632,7 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     answer.value = note.answer ?? "";
 
     function showFields() {
-      find(".need").hidden = !["task", "milestone"].includes(kind.value);
+      find(".need").hidden = !["task", "milestone", "phase"].includes(kind.value);
       find(".answer").hidden = kind.value !== "question";
       drawButtons();
     }
@@ -635,7 +655,7 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
       try {
         const now = read();
         const changes = { ...Object.fromEntries(Object.entries(now).filter(([name, value]) => value !== before[name])), ...extra };
-        if (!["task", "milestone"].includes(now.kind)) delete changes.need;
+        if (!["task", "milestone", "phase"].includes(now.kind)) delete changes.need;
         if (now.kind !== "question") delete changes.answer;
         if (answers()) changes.state ??= "answered";
         if (changes.area === "") changes.area = null;

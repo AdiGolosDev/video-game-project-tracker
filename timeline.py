@@ -31,7 +31,21 @@ class Timeline:
                     found.setdefault(day, []).append(line)
         chosen = sorted(found, reverse=True)
         shown = [{"day": day, "lines": sorted(found[day], key=lambda line: line["at"], reverse=True)} for day in chosen[:days]]
-        return {"days": shown, "more": chosen[days - 1] if len(chosen) > days else None}
+        return {"days": shown, "more": chosen[days - 1] if len(chosen) > days else None, **({} if before else self.reports())}
+
+    def reports(self):
+        """The newest reports of agents, and what was committed since then without one."""
+        with self.store.open() as db:
+            return {"reports": self.sessions(db, 2), "unreported": self.unreported(db)}
+
+    def unreported(self, db):
+        """{count, newest, at} of the commits after the last report, or None. Before the first report nothing is missing."""
+        last = db.execute("SELECT MAX(at) FROM agent_notes").fetchone()[0]
+        if last is None:
+            return None
+        commits = [line.split("\x1f", 1) for line in self.git("log", "--branches", "--no-merges", "--format=%ct%x1f%s", f"--since=@{int(last)}").splitlines()]
+        commits = [(int(at), subject) for at, subject in commits if int(at) > last]
+        return {"count": len(commits), "newest": max(commits)[1], "at": max(commits)[0]} if commits else None
 
     @staticmethod
     def reviews(db):
@@ -105,17 +119,19 @@ class Timeline:
             return db.execute("SELECT MAX(id) FROM agent_notes").fetchone()[0]
 
     @staticmethod
-    def sessions(db):
-        return [{"kind": "session", "at": row["at"], "id": row["id"], "who": f"agent {row['role']}", "did": row["did"], "next": row["next"]}
-                for row in db.execute("SELECT * FROM agent_notes")]
+    def sessions(db, newest=-1):
+        return [{"kind": "session", "at": row["at"], "id": row["id"], "who": f"agent {row['role']}", "did": row["did"], "next": row["next"],
+                 "problems": row["problems"], "test": row["test"], "phase": row["title"]}
+                for row in db.execute("SELECT agent_notes.*, notes.title FROM agent_notes LEFT JOIN notes ON notes.id = agent_notes.phase "
+                                      "ORDER BY agent_notes.id DESC LIMIT ?", (newest,))]
+
+    def git(self, *arguments):
+        result = subprocess.run(["git", "--git-dir", str(self.store.data / "code.git"), *arguments], capture_output=True, text=True)
+        return result.stdout if result.returncode == 0 else ""
 
     def commits(self):
         """Merges into the main branch, and how many commits went there directly."""
-        def git(*arguments):
-            result = subprocess.run(["git", "--git-dir", str(self.store.data / "code.git"), *arguments], capture_output=True, text=True)
-            return result.stdout if result.returncode == 0 else ""
-
-        newest, main = None, None
+        git, newest, main = self.git, None, None
         for branch in ("main", "master"):
             newest = newest or git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").strip() or None
             main = main or (branch if newest else None)

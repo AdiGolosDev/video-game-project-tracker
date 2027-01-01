@@ -1,14 +1,15 @@
 // The Home, Project and Timeline pages. Used by app.js, which does the loading and the requests.
 // Notes are opened and changed through notes.js. A refresh keeps what is on screen and only changes what differs.
 import { byAgent, copyText, day, showCopy, showHistory, VERDICTS } from "/dialogs.js";
-import { arrange, button, byPosition, drawChips, element, STATES, toReviewText } from "/notes.js";
+import { arrange, button, byPosition, drawChips, element, signedOff, STATES, toReviewText } from "/notes.js";
 
 const $ = selector => document.querySelector(selector);
 const HOME_WAITING = 4;
-const HOME_LINES = 6;
+const HOME_PHASES = 6;
+const HOME_LINES = 4; // Besides the reports
 const DAY_LINES = 12; // A busier day shows its most important lines, the others after a tap
 const WEIGHT = ["code", "note", "session", "idea", "review"]; // The most important kind of line first
-const BRIEF_DAYS = [[1, "Today"], [3, "3 days"], [7, "7 days"]]; // What "Copy for agent" can tell about
+const PHASE_STATES = { planned: "planned", doing: "in work", waiting: "waiting for you", built: "built", done: "done" };
 const RUNNING = ["now", "waiting", "next"]; // The first of them is the next milestone on Home
 const ACTIONS = { // The buttons of a milestone: [label, new state]
   planned: [["Start", "now"]],
@@ -29,6 +30,8 @@ const FITS = {
 const known = line => WEIGHT.includes(line.kind);
 
 const byPlan = (a, b) => byPosition(a, b) || a.created - b.created;
+// A phase is also finished when it is built and there is nothing to test
+const finished = part => part.state === "done" || part.state === "built";
 const plural = (number, word) => `${number} ${word}${number === 1 ? "" : "s"}`;
 
 // ---------- Days. The timeline names them "2027-01-01". ----------
@@ -58,6 +61,10 @@ function longDay(name) {
 
 function noteWords({ type, state, added }) {
   if (state === "dropped") return "Dropped";
+  if (type === "phase") {
+    return { doing: "Phase started", waiting: "Waiting for you", built: "Phase built", done: "Phase done" }[state]
+      ?? (added ? "Phase added" : "Phase back to planned");
+  }
   if (state === "waiting") return "Waiting for you";
   if (type === "task") return { doing: "Task started", done: "Task done" }[state] ?? (added ? "Task added" : "Task back to to-do");
   if (type === "question") return state === "answered" ? "Question answered" : added ? "Question added" : "Question open again";
@@ -95,6 +102,12 @@ function lineKey(line, name) {
 
 function write(target, text) {
   if (target.textContent !== text) target.textContent = text;
+}
+
+// "Label: value", or nothing at all without a value
+function labelled(target, label, value) {
+  write(target, value ? `${label}: ${value}` : "");
+  target.hidden = !value;
 }
 
 // Rows are kept by their key, so a refresh doesn't take the focus or close a fold
@@ -173,14 +186,16 @@ export function makeHome({ get, notes, showError, showMessage, showReview, openP
   nothing.hidden = true;
   waiting.box.append(nothing);
   const milestone = block($("#page-home"), "milestone", "Next milestone", link("Project", "project"));
+  const homePhases = element("div", "", "rows");
+  milestone.box.append(homePhases);
   const happened = block($("#page-home"), "happened", "What happened last", link("Timeline", "timeline"));
+  const unreported = element("div", "", "info");
+  unreported.hidden = true;
+  happened.box.insertBefore(unreported, happened.rows);
 
   const brief = element("div", "", "row brief");
-  const period = element("select");
-  period.setAttribute("aria-label", "How far back");
-  period.append(...BRIEF_DAYS.map(([number, label]) => new Option(label, number, number === 3, number === 3)));
   const copy = button("Copy for agent", copyBrief);
-  brief.append(period, copy);
+  brief.append(copy);
   happened.box.append(brief);
 
   const copied = () => showMessage("Copied. Paste it into the chat with your agent.");
@@ -188,7 +203,7 @@ export function makeHome({ get, notes, showError, showMessage, showReview, openP
   async function copyBrief() {
     copy.disabled = true;
     try {
-      const { text } = await get(`/api/brief?days=${period.value}`);
+      const { text } = await get("/api/brief");
       showError("");
       // Some browsers only copy right after a tap, and the server took a while
       if (await copyText(text, document.body)) copied();
@@ -203,9 +218,26 @@ export function makeHome({ get, notes, showError, showMessage, showReview, openP
   const milestones = () => data.notes.filter(note => note.kind === "milestone").sort(byPlan);
   const tasksOf = id => data.notes.filter(note => note.kind === "task" && note.milestone === id && note.state !== "dropped");
 
+  const phasesOf = id => data.notes.filter(note => note.kind === "phase" && note.milestone === id && note.state !== "dropped").sort(byPlan);
+  // The phase that is worked on, in a milestone that is running or next
+  const currentPhase = (note, phases) => RUNNING.includes(note.state) ? phases.find(phase => !finished(phase)) : undefined;
+
+  // Counts the phases, or the tasks of a milestone without phases
   function progress(id) {
-    const tasks = tasksOf(id);
-    return tasks.length ? `${tasks.filter(task => task.state === "done").length} of ${plural(tasks.length, "task")} done` : "";
+    const phases = phasesOf(id);
+    const parts = phases.length ? phases : tasksOf(id);
+    const word = phases.length ? "phase" : "task";
+    return parts.length ? `${parts.filter(finished).length} of ${plural(parts.length, word)} done` : "";
+  }
+
+  const makePhase = kind => holder("button", "item split held", kind, "info");
+
+  function updatePhase(made, phase, current) {
+    write(made.firstChild, phase.title);
+    write(made.lastChild, PHASE_STATES[phase.state] ?? phase.state);
+    made.classList.toggle("finished", finished(phase));
+    made.classList.toggle("current", phase === current);
+    made.onclick = () => notes.openNote(phase.id);
   }
 
   function drawHome() {
@@ -233,14 +265,55 @@ export function makeHome({ get, notes, showError, showMessage, showReview, openP
       write(made.lastChild, done);
       made.lastChild.hidden = !done;
     });
+    drawHomePhases(current);
+    drawHappened();
+  }
 
-    const lines = (timeline?.days ?? []).flatMap(({ day: name, lines }) => lines.filter(known).map(line => ({ name, line }))).slice(0, HOME_LINES);
-    const empty = [timeline ? "Nothing yet." : problem ? `Can't load it: ${problem}` : "Loading…"];
-    keyed(happened.rows, lines.length ? lines : empty, entry => entry.line ? lineKey(entry.line, entry.name) : "empty",
-      () => holder("div", "short held", "info", "one-line"), (made, entry) => {
-        write(made.firstChild, entry.line ? shortDay(entry.name) : "");
-        made.firstChild.hidden = !entry.line;
-        write(made.lastChild, entry.line ? words(entry.line) : entry);
+  // With too many phases the finished ones are one line, and the last ones are left to the Project page
+  function drawHomePhases(note) {
+    const phases = note ? phasesOf(note.id) : [];
+    const next = note && currentPhase(note, phases);
+    const summed = phases.length > HOME_PHASES ? phases.filter(finished).length : 0;
+    const listed = summed ? phases.filter(phase => !finished(phase)) : phases;
+    const shown = listed.slice(0, summed ? HOME_PHASES - 1 : HOME_PHASES);
+    const rest = listed.length - shown.length;
+    keyed(homePhases, [summed && "done", ...shown, rest && "more"].filter(Boolean), entry => entry.id ?? entry,
+      entry => entry === "done" ? element("div", "", "item info") : entry === "more" ? link("", "project") : makePhase("one-line"),
+      (made, entry) => {
+        if (entry === "done") write(made, `${summed} done`);
+        else if (entry === "more") write(made, `${rest} more`);
+        else updatePhase(made, entry, next);
+      });
+  }
+
+  function drawHappened() {
+    const missing = timeline?.unreported;
+    write(unreported, missing ? `${plural(missing.count, "newer commit")} without a report. Newest: ${missing.newest}` : "");
+    unreported.hidden = !missing;
+
+    const reports = (timeline?.reports ?? []).map(report => ({ report }));
+    const lines = (timeline?.days ?? [])
+      .flatMap(({ day: name, lines }) => lines.filter(line => known(line) && line.kind !== "session").map(line => ({ name, line })))
+      .slice(0, HOME_LINES);
+    const entries = [...reports, ...lines];
+    if (!entries.length) entries.push({ text: timeline ? "Nothing yet." : problem ? `Can't load it: ${problem}` : "Loading…" });
+    keyed(happened.rows, entries,
+      ({ report, line, name }) => report ? `report ${report.id}` : line ? lineKey(line, name) : "empty",
+      ({ report }) => report
+        ? holder("div", "item held", "info", "excerpt", "info excerpt", "info excerpt")
+        : holder("div", "short held", "info", "one-line"),
+      (made, { report, line, name, text }) => {
+        if (report) {
+          const [date, did, problems, next] = made.children;
+          write(date, day(report.at));
+          write(did, byAgent(report.who, report.did));
+          labelled(problems, "Problems", report.problems);
+          labelled(next, "Next", report.next);
+          return;
+        }
+        write(made.firstChild, line ? shortDay(name) : "");
+        made.firstChild.hidden = !line;
+        write(made.lastChild, line ? words(line) : text);
       });
   }
 
@@ -267,7 +340,8 @@ export function makeHome({ get, notes, showError, showMessage, showReview, openP
   const decisions = element("section");
   const groups = element("div");
   const replaced = part("No longer true", true);
-  decisions.append(element("h2", "Decisions"), groups, replaced.box);
+  const copies = element("div", "Copies to look at. The originals are in the project's own rule files.", "info");
+  decisions.append(element("h2", "Decisions"), copies, groups, replaced.box);
   decisions.hidden = true;
   const questions = button("", () => openPage("tasks"), "review-line");
   questions.hidden = true;
@@ -275,7 +349,7 @@ export function makeHome({ get, notes, showError, showMessage, showReview, openP
 
   async function setState(note, state) {
     if (busy.has(note.id)) return;
-    if (state === "done" && !confirm(`Is ${note.title} finished? This is your sign-off.`)) return;
+    if (state === "done" && !signedOff(note.title)) return;
     busy.add(note.id);
     draw(page, toReview);
     try {
@@ -291,18 +365,22 @@ export function makeHome({ get, notes, showError, showMessage, showReview, openP
   function makeMilestone(fold) {
     const card = element(fold ? "details" : "article", "", fold ? "card fold" : "card");
     const head = holder(fold ? "summary" : "div", "head held", "name", "info");
-    card.append(head, element("div", "", "said"), element("div", "", "need"), element("div", "", "rows"), element("div", "", "row"));
+    const parts = ["said", "need", "rows", "rows", "row"].map(kind => element("div", "", kind));
+    card.append(head, ...parts);
     return card;
   }
 
   function updateMilestone(card, note) {
-    const [head, text, need, items, actions] = card.children;
+    const [head, text, need, steps, items, actions] = card.children;
     write(head.firstChild, note.title);
     write(head.lastChild, [{ now: "running", waiting: "waiting for you", next: "next" }[note.state], progress(note.id)].filter(Boolean).join(" · "));
     write(text, note.text);
     text.hidden = !note.text;
     write(need, note.need ?? "");
     need.hidden = !note.need || note.state === "done";
+    const phases = phasesOf(note.id);
+    const next = currentPhase(note, phases);
+    keyed(steps, phases, phase => phase.id, () => makePhase(""), (made, phase) => updatePhase(made, phase, next));
     const open = data.notes.filter(other => other.kind === "question" && other.milestone === note.id && other.state === "open");
     keyed(items, [...tasksOf(note.id).sort(byPlan), ...open.sort(byPlan)], other => other.id,
       () => holder("button", "item split held", "", "info"), (made, other) => {
@@ -385,7 +463,7 @@ export function makeHome({ get, notes, showError, showMessage, showReview, openP
       fold.append(element("summary"), element("div", "", "rows"));
       return fold;
     }
-    if (line.kind === "session") return holder("div", "item held", "", "info");
+    if (line.kind === "session") return holder("div", "item held", "", "info", "info", "info", "info");
     return line.kind === "code" ? element("div", "", "item held") : button("", null, "item held");
   }
 
@@ -399,9 +477,12 @@ export function makeHome({ get, notes, showError, showMessage, showReview, openP
       return;
     }
     if (line.kind === "session") {
-      write(made.firstChild, words(line));
-      write(made.lastChild, `Next: ${line.next}`);
-      made.lastChild.hidden = !line.next;
+      const [did, phase, problems, next, test] = made.children;
+      write(did, words(line));
+      labelled(phase, "Phase", line.phase);
+      labelled(problems, "Problems", line.problems);
+      labelled(next, "Next", line.next);
+      labelled(test, "For you to test", line.test);
       return;
     }
     write(made, words(line));
@@ -450,7 +531,7 @@ export function makeHome({ get, notes, showError, showMessage, showReview, openP
       const fresh = await get("/api/timeline");
       const oldest = fresh.days.at(-1)?.day;
       const kept = fresh.more && timeline?.days[0]?.day >= oldest ? timeline.days.filter(other => other.day < oldest) : [];
-      timeline = { days: [...fresh.days, ...kept], more: kept.length ? timeline.more : fresh.more };
+      timeline = { ...fresh, days: [...fresh.days, ...kept], more: kept.length ? timeline.more : fresh.more };
       problem = "";
     } catch (error) {
       problem = error.message; // The next refresh of the data tries again
@@ -463,7 +544,7 @@ export function makeHome({ get, notes, showError, showMessage, showReview, openP
     try {
       const older = await get(`/api/timeline?before=${timeline.more}`);
       const oldest = timeline.days.at(-1).day;
-      timeline = { days: [...timeline.days, ...older.days.filter(other => other.day < oldest)], more: older.more };
+      timeline = { ...timeline, days: [...timeline.days, ...older.days.filter(other => other.day < oldest)], more: older.more };
       showError("");
     } catch (error) {
       showError(`Can't load older days: ${error.message}`);

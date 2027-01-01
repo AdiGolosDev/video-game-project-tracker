@@ -4,6 +4,10 @@ data = "~/game-tracker-data"   # Never inside the folder with the code
 port = 8765
 areas = ["Game", "Art", "Music"]  # To sort tasks and ideas
 low_space_gb = 20              # The page warns below this much free space
+roles = ["planner", "art", "music", "builder", "other"]  # The names agents can give themselves
+reader_roles = ["builder"]     # These can only read
+# What you said about these sections comes first in the brief of a role
+role_first = { art = ["art"], music = ["music", "effects"] }
 
 # The names and addresses you type into the browser
 hosts = ["tracker.example", "192.0.2.10"]
