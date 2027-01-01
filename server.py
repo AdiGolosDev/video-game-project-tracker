@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import agents
 import library
+from marks import LARGEST_PICTURE
 from notes import LONGEST_PHOTO, PHOTO_NAME
 from review import Refused
 from store import SESSION_DAYS
@@ -34,6 +35,9 @@ PAGE = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
     "/zoom.js": ("zoom.js", "text/javascript"),
+    "/gif.js": ("gif.js", "text/javascript"),
+    "/marks.js": ("marks.js", "text/javascript"),
+    "/large.js": ("large.js", "text/javascript"),
     "/player.js": ("player.js", "text/javascript"),
     "/film.js": ("film.js", "text/javascript"),
     "/dialogs.js": ("dialogs.js", "text/javascript"),
@@ -41,9 +45,9 @@ PAGE = {
     "/outbox.js": ("outbox.js", "text/javascript"),
     "/home.js": ("home.js", "text/javascript"),
 }
-# What the page can do: address -> (method of Review or Notes, needed values, optional values)
+# What the page can do: address -> (method of Review, Notes or Marks, needed values, optional values)
 ACTIONS = {
-    "/api/say": ("say", ("number", "token"), ("rating", "comment", "name", "folder", "version")),
+    "/api/say": ("say", ("number", "token"), ("rating", "comment", "name", "folder", "version", "marks")),
     "/api/undo": ("undo", ("number",), ()),
     "/api/draft": ("save_draft", ("number", "name", "text"), ()),
     "/api/state": ("set_state", ("number", "state"), ()),
@@ -52,6 +56,11 @@ ACTIONS = {
     "/api/alone": ("leave_alone", ("numbers",), ()),
     "/api/join": ("join", ("numbers",), ("topic", "name")),
     "/api/split": ("split", ("number", "names", "name"), ()),
+}
+MARK_ACTIONS = {
+    "/api/mark": ("save", ("key", "name", "version", "file", "width", "height", "frame", "frames", "points", "words", "number"), ()),
+    "/api/mark/remove": ("remove", ("key",), ()),
+    "/api/mark/pictures": ("add_pictures", ("key",), ("spot", "whole")),
 }
 NOTE_ACTIONS = {
     "/api/note": ("add", ("key", "text"), ("kind", "area", "priority", "topic", "photos")),
@@ -178,7 +187,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/all":
             store = self.server.store
             body = {"project": self.server.settings["project"], "lists": store.review.lists(), "drafts": store.review.drafts(),
-                    "notes": store.notes.all(), "areas": self.server.settings["areas"],
+                    "marks": store.marks.for_page(), "notes": store.notes.all(), "areas": self.server.settings["areas"],
                     "sessions": store.timeline.newest_session(),
                     "low_space": self.server.low_space(), **store.status()}
             self.reply_cached(encode(body), "application/json")
@@ -196,6 +205,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_json(200, self.server.store.notes.log(int(number) if number.isdecimal() else 0))
         elif path.startswith("/photo/") and PHOTO_NAME.fullmatch(path.removeprefix("/photo/")):
             self.send_file(self.server.store.notes.photos / path.removeprefix("/photo/"), None, True)
+        elif re.fullmatch(r"/mark/[0-9a-f]{32}\.png", path):
+            self.send_file(self.server.store.marks.folder / path.removeprefix("/mark/"), None, True)
         elif path == "/api/history":
             self.reply_json(200, self.server.store.review.history(parse_qs(address.query).get("topic", [""])[0]))
         elif path.startswith("/file/"):
@@ -216,8 +227,9 @@ class Handler(BaseHTTPRequestHandler):
         if origin and urlsplit(origin).netloc != self.headers["Host"]:
             self.refuse(403, "Requests from other websites aren't allowed.")
             return
+        largest = LONGEST_PHOTO if photo else 3 * LARGEST_PICTURE if self.path == "/api/mark/pictures" else LONGEST_REQUEST  # Two of them, as text
         length = self.headers.get("Content-Length", "")
-        if not length.isdecimal() or int(length) > (LONGEST_PHOTO if photo and self.logged_in() else LONGEST_REQUEST):
+        if not length.isdecimal() or int(length) > (largest if self.logged_in() else LONGEST_REQUEST):
             self.refuse(413, "This text is too long.")
             return
         body = self.rfile.read(int(length))
@@ -237,6 +249,8 @@ class Handler(BaseHTTPRequestHandler):
                 place, (name, needed, optional) = store.review, ACTIONS[self.path]
             elif self.path in NOTE_ACTIONS:
                 place, (name, needed, optional) = store.notes, NOTE_ACTIONS[self.path]
+            elif self.path in MARK_ACTIONS:
+                place, (name, needed, optional) = store.marks, MARK_ACTIONS[self.path]
             else:
                 self.reply_json(404, {"error": "Not found"})
                 return

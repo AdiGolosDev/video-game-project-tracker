@@ -8,7 +8,8 @@ import {
   VERDICTS, wideZoom,
 } from "/dialogs.js";
 import { makeFilm } from "/film.js";
-import { makeZoom } from "/zoom.js";
+import { makeLarge } from "/large.js";
+import { makeMarks } from "/marks.js";
 import { makeNotes } from "/notes.js";
 import { makeHome } from "/home.js";
 import { onOutbox, sendNotes, waitingNotes } from "/outbox.js";
@@ -99,11 +100,11 @@ async function request(url, options, patience = PATIENCE_MS) {
 }
 
 const get = url => queued(() => request(url));
-const post = (url, data) => queued(() => request(url, {
+const post = (url, data, patience) => queued(() => request(url, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(data),
-}));
+}, patience));
 const upload = photo => queued(() => request("/api/photo", {
   method: "POST",
   headers: { "Content-Type": "image/jpeg" },
@@ -135,6 +136,7 @@ function load() {
         }
       }
       serverDrafts = all.drafts;
+      marks.set(all.marks);
       notes.set(all);
       home.set(all);
       drawStatus(all);
@@ -145,11 +147,14 @@ function load() {
     }
     if (offline) showError("");
     offline = false;
-    if (!adopted) adoptStored();
+    if (!adopted) {
+      adoptStored();
+      marks.adopt();
+    }
     adopted = true;
     for (const entry of drafts.values()) if (entry.failed && rounds.has(entry.number)) sendDraft(entry);
     draw();
-    if (large.open) drawLarge();
+    large.draw();
     sendWaiting();
   }).catch(console.error);
 }
@@ -273,6 +278,16 @@ function adoptStored() {
     sendDraft(entry);
   }
 }
+
+// Spots on the pictures. They are kept like typed text
+const marks = makeMarks({
+  post, showError,
+  pieceOf: name => SECTIONS.art.topics.flatMap(topic => topic.rounds).flatMap(round => round.pieces).find(item => item.name === name),
+  changed: () => {
+    for (const card of cards.values()) card.drawMarks();
+    large.draw();
+  },
+});
 
 // ---------- The undo bar ----------
 
@@ -562,7 +577,7 @@ function makePicture(stage, setDetail) {
       stage.textContent = "This image can't be opened";
     };
     const { key } = item; // The old picture stays up while another file loads
-    image.onclick = () => enlarge(key);
+    image.onclick = () => large.open(key);
     image.src = source;
   };
   return { show, seen: () => shownState };
@@ -680,8 +695,29 @@ function makeCard(area) {
 
   function drawSaved() {
     saved.textContent = drafts.has(boxKey) ? "Not saved yet" : box.value ? "Draft saved" : "\u00a0";
-    send.disabled = busy || !box.value.trim();
+    const { length } = unsentMarks();
+    send.disabled = busy || !box.value.trim() && !length;
+    send.textContent = `Send ${[(box.value.trim() || !length) && "comment", length && (length === 1 ? "1 mark" : `${length} marks`)].filter(Boolean).join(" and ")}`;
   }
+
+  // The marks that go along with what he says now
+  const unsentMarks = () => area === "art" && round ? marks.unsent(scope === "file" ? [item.name] : round.pieces.map(piece => piece.name)) : [];
+
+  function drawMarks() {
+    if (area !== "art" || !round) return;
+    const row = find(".marks");
+    row.hidden = !item.preview;
+    const mine = unsentMarks();
+    const older = mine.filter(mark => !round.pieces.some(piece => piece.name === mark.name && piece.token === mark.version)).length;
+    const sent = marks.of(item).filter(mark => mark.sent).length;
+    const plural = number => number === 1 ? "1 mark" : `${number} marks`;
+    row.querySelector(".info").textContent = [
+      mine.length && `${plural(mine.length)} not sent yet${older ? ` (${older} on an earlier version)` : ""}`,
+      sent && `${plural(sent)} sent about this picture`,
+    ].filter(Boolean).join(" · ");
+    drawSaved();
+  }
+  find(".marks button").onclick = () => large.open(item.key, true);
 
   box.oninput = () => {
     const entry = drafts.get(boxKey) ?? { ...target, base: before };
@@ -704,7 +740,11 @@ function makeCard(area) {
     if (name) Object.assign(data, { name, folder: item.folder });
     if (rating) Object.assign(data, { rating, version: film?.version() });
     const files = name ? 1 : round.applies_to.length || 1;
-    const said = `${topic.name}: ${rating ? VERDICTS[rating].toLowerCase() : "comment sent"}, ${count(files)}`;
+    const marked = unsentMarks();
+    const sentMarks = marked.length === 1 ? "1 mark" : `${marked.length} marks`;
+    const said = rating || text.trim()
+      ? `${topic.name}: ${rating ? VERDICTS[rating].toLowerCase() : "comment sent"}, ${count(files)}${marked.length ? `, ${sentMarks}` : ""}`
+      : `${topic.name}: ${sentMarks} sent`;
     const waiting = drafts.get(key);
     if (waiting) {
       clearTimeout(waiting.timer);
@@ -713,6 +753,7 @@ function makeCard(area) {
     busy = true;
     drawButtons();
     try {
+      if (marked.length) data.marks = await marks.ready(name ? [name] : round.pieces.map(piece => piece.name));
       const { id } = await post("/api/say", data);
       setServerDraft(number, name, "");
       const entry = drafts.get(key);
@@ -942,6 +983,7 @@ function makeCard(area) {
     more.state.textContent = round.state === "open" ? "Put aside" : "Bring back";
     more.main.hidden = round.pieces.length < 2 || item.name === round.main;
     more.split.hidden = new Set(round.pieces.map(piece => piece.name)).size < 2;
+    drawMarks();
     drawButtons();
     song?.redraw();
   }
@@ -955,7 +997,7 @@ function makeCard(area) {
     paint();
   }
   return {
-    element: card, update, drawSaved, redraw: song?.redraw,
+    element: card, update, drawSaved, drawMarks, redraw: song?.redraw,
     round: () => round,
     release: () => { round = null; },
     turn: turnButtons.length ? direction => { if (round.pieces.length > 1) turn(direction); } : null,
@@ -969,77 +1011,25 @@ function makeCard(area) {
 
 // ---------- The enlarged picture ----------
 
-const large = $("#large");
-// The enlarged file, its place in the tab, and the image it should show.
-let largeKey = null;
-let largeIndex = 0;
-let largeSource = null;
-let shownKey = null;
-const zoom = makeZoom($("#picture"), value => {
-  $("#zoom-level").textContent = value === null ? "" : value >= 1 ? `${value}x` : `${Math.round(value * 100)}%`;
-});
-
 // The images to switch between: those of the rounds on screen. The open one stays, even if it left the tab.
-function largePieces() {
+function largePieces(key) {
   return SECTIONS.art.topics.flatMap(topic => {
-    const open = topic.rounds.find(round => round.pieces.some(item => item.key === largeKey));
+    const open = topic.rounds.find(round => round.pieces.some(item => item.key === key));
     const card = cards.get(topic.id);
     const round = open ?? (card?.element.isConnected ? card.round() : null);
     return round ? round.pieces.filter(item => item.preview).map(item => ({ topic, item })) : [];
   });
 }
 
-function enlarge(key) {
-  largeKey = key;
-  large.showModal();
-  drawLarge();
-}
-
-function step(direction) {
-  const choices = largePieces();
-  if (!choices.length) return;
-  const index = choices.findIndex(({ item }) => item.key === largeKey);
-  const from = index < 0 ? largeIndex : index;
-  largeKey = choices[(from + direction + choices.length) % choices.length].item.key;
-  drawLarge();
-}
-
-function drawLarge() {
-  const choices = largePieces();
-  const index = choices.findIndex(({ item }) => item.key === largeKey);
-  if (index < 0) return; // Its file is gone: leave the last picture up.
-  largeIndex = index;
-  const { topic, item } = choices[index];
-  $("#caption").textContent = `${topic.name} · ${item.name} · ${index + 1} / ${choices.length}`;
-  for (const button of large.querySelectorAll(".side")) button.hidden = choices.length < 2;
-
-  const source = item.preview;
-  if (source === largeSource) return;
-  largeSource = source;
-  const key = largeKey;
-  const image = new Image();
-  image.alt = item.name;
-  image.onload = () => {
-    if (source !== largeSource) return;
-    zoom.show(image, key === shownKey);
-    shownKey = key;
-  };
-  image.onerror = () => { if (source === largeSource) zoom.clear("This image can't be opened"); };
-  image.src = source;
-}
-
-const ZOOMS = { in: () => zoom.step(1), out: () => zoom.step(-1), fit: zoom.fit, one: zoom.one };
-for (const button of large.querySelectorAll("[data-zoom]")) button.onclick = ZOOMS[button.dataset.zoom];
-$("#previous").onclick = () => step(-1);
-$("#next").onclick = () => step(1);
-$("#close").onclick = () => large.close();
-// A click next to the picture closes it. Dragging the picture never does.
-$("#picture").onclick = event => { if (event.target === $("#picture")) large.close(); };
-large.onclose = () => {
-  for (const card of cards.values()) if (card.element.isConnected) card.pick(largeKey); // The card shows what was looked at last
-  largeKey = largeSource = shownKey = null;
-  zoom.clear();
-};
+const large = makeLarge({
+  marks,
+  pieces: largePieces,
+  // The card shows what was looked at last
+  closed: key => {
+    for (const card of cards.values()) if (card.element.isConnected) card.pick(key);
+    draw();
+  },
+});
 
 // ---------- The player at the bottom ----------
 
@@ -1081,12 +1071,8 @@ $("#bar-volume").oninput = event => setVolume(event.target.valueAsNumber);
 
 addEventListener("keydown", event => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
-  if (large.open) {
-    const action = {
-      ArrowLeft: () => step(-1), ArrowRight: () => step(1),
-      "+": ZOOMS.in, "=": ZOOMS.in, "-": ZOOMS.out, 0: zoom.fit, 1: zoom.one,
-    }[event.key];
-    if (action) { event.preventDefault(); action(); }
+  if (large.isOpen()) {
+    if (large.press(event)) event.preventDefault();
   } else if (event.key === " " && player.key && !event.target.closest("button, input, textarea, select, summary, dialog")) {
     event.preventDefault();
     togglePlay();
@@ -1108,7 +1094,7 @@ onOutbox(drawNotes);
 // The page ends above the player, the undo bar and errors
 new ResizeObserver(() => document.documentElement.style.setProperty("--bottom", `${$("#bottom").offsetHeight}px`)).observe($("#bottom"));
 // Warn before closing the page while typed text isn't on the server yet.
-addEventListener("beforeunload", event => { if (drafts.size && !leaving) event.preventDefault(); });
+addEventListener("beforeunload", event => { if ((drafts.size || marks.waiting()) && !leaving) event.preventDefault(); });
 // Browsers slow down timers of hidden tabs, so catch up when the user returns.
 addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 drawTabs();

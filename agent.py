@@ -5,8 +5,10 @@ It talks to the server over an ssh key of its own, which can do nothing but this
 the last copy and keeps what an agent wanted to write until the server can be reached.
 """
 
+import base64
 import contextlib
 import json
+import re
 import secrets
 import subprocess
 import sys
@@ -18,6 +20,8 @@ import connection
 import sync
 
 SETTINGS = sync.SETTINGS
+PICTURE = re.compile(r"\{PICTURE ([0-9a-f]{32}) ([a-z0-9-]{1,100}\.png)\}")
+KEPT_DAYS = 14  # Cut-outs that nobody asked for again are deleted. The server still has them
 WRITING = ("add", "start", "hand", "done", "round", "report")
 
 
@@ -114,6 +118,26 @@ def copy(settings, problem):
     return f"{explain(problem)}. This copy is {age} old. You can still write: it is saved here and sent later.\n{file.read_text(encoding='utf-8')}"
 
 
+def with_pictures(settings, text):
+    """Saves the pictures the text is about, and writes their paths into it."""
+    folder = settings["marks"]
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for file in folder.glob("*.png"):
+        if time.time() - file.stat().st_mtime > KEPT_DAYS * 86400:
+            file.unlink(missing_ok=True)
+    # The start of the id tells a picture from an older one of the same spot
+    files = {number: folder / f"{name.removesuffix('.png')}-{number[:8]}.png" for number, name in PICTURE.findall(text)}
+    for file in files.values():
+        if file.exists():
+            file.touch()
+    missing = [number for number, file in files.items() if not file.exists()]
+    if missing:
+        for number, content in json.loads(ask(settings, ["pictures", *missing])).items():
+            if number in files:
+                files[number].write_bytes(base64.b64decode(content))
+    return PICTURE.sub(lambda found: str(files[found[1]]) if files[found[1]].exists() else "(this picture is missing)", text)
+
+
 def write(settings, words):
     words = [*words, "--key", secrets.token_hex(16)]
     file = keep(settings, words)
@@ -162,11 +186,13 @@ def main():
             with contextlib.suppress(Refused, connection.Unreachable, subprocess.TimeoutExpired):
                 ask(settings, ["seen", *seen.split()])
             return 0
+        if words[0] == "marks":
+            text = with_pictures(settings, text)
     except Refused as problem:
         show(f"REFUSED: {problem}")
         return 1
     except (connection.Unreachable, subprocess.TimeoutExpired) as problem:
-        show(f"{explain(problem)}, so there may be news." if words[0] == "news" else copy(settings, problem))
+        show(f"{explain(problem)}, so there may be news." if words[0] == "news" else f"{explain(problem)}. Marks can only be read with a connection." if words[0] == "marks" else copy(settings, problem))
         return 0
     show("\n".join([*(refused_before(settings, role_of(words)) if words[0] == "brief" else []), text]))
     return 0

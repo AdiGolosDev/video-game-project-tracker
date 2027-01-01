@@ -42,6 +42,7 @@ from receive import CHUNK, DONE
 SETTINGS = Path("~/.config/game-tracker/sync.toml")
 DEFAULTS = {
     "state": "~/Library/Application Support/game-tracker",
+    "marks": "~/.cache/game-tracker/marks",  # The cut-outs agents have looked at
     **connection.DEFAULTS,
     "python": "python3",
     "tracker": "tracker/tracker.py",
@@ -71,7 +72,7 @@ class Stop(Exception):
 def load_settings(file):
     with file.expanduser().open("rb") as source:
         settings = DEFAULTS | tomllib.load(source)
-    for key in ("game", "state"):
+    for key in ("game", "state", "marks"):
         settings[key] = Path(settings[key]).expanduser()
     for key in ("known_hosts", "agent_key"):
         if settings[key]:

@@ -12,6 +12,7 @@ import re
 import secrets
 import time
 import unicodedata
+from collections import Counter
 from datetime import datetime
 
 import library
@@ -44,7 +45,7 @@ CHANGED = {"title": "title", "text": "text", "area": "area", "priority": "priori
            "milestone": "milestone", "topic": "topic"}
 # What agents try, and who may do it
 ONLY_HIM = ("approve", "rate", "discard", "reject", "comment", "say", "undo", "accept", "drop", "delete", "answer", "decide", "change", "edit", "finish", "sign-off")
-ONLY_TOOL = ("hello", "seen")  # Commands of agent.py itself
+ONLY_TOOL = ("hello", "seen", "pictures")  # Commands of agent.py itself
 
 
 # ---------- Text that can't pretend to be something else ----------
@@ -113,6 +114,8 @@ def make_parser(roles):
     command("brief", ("--since", {}), writes=False)
     command("news", ("brief", {"nargs": "?"}), writes=False)
     command("seen", ("brief", {}), ("until", {"type": float}), writes=False)
+    command("marks", ("topic", {"nargs": "+"}), ("--all", {"action": "store_true"}), writes=False)
+    command("pictures", ("names", {"nargs": "+"}), writes=False)
     command("show", ("what", {"nargs": "+"}), ("--since", {}), writes=False)
     command("add", ("kind", {"choices": ("task", "question", "idea", "phase")}), ("title", {}), ("--text", {"default": ""}), ("--area", {}),
             ("--topic", {}), ("--priority", {"choices": PRIORITIES, "default": "next"}), ("--milestone", {"type": int}), ("--after", {"type": int}))
@@ -128,7 +131,7 @@ def make_parser(roles):
 
 OPTIONS = ("--role", "--key", "--since", "--text", "--area", "--topic", "--priority", "--changed", "--look", "--kind", "--did", "--next", "--brief",
            "--milestone", "--after", "--problems", "--test", "--phase")
-FLAGS = ("--files", "--new-topic", "--nothing-to-judge", "--nothing-to-test")
+FLAGS = ("--files", "--new-topic", "--nothing-to-judge", "--nothing-to-test", "--all")
 
 
 def keep_dashes(words):
@@ -149,6 +152,7 @@ HELP = """Reading:
   tracker news ID                      only what is new since you last looked. ID stands in the first line of your brief
   tracker show said --since 2026-12-31 everything the user said since then, in full
   tracker show TOPIC                   rounds, files and verdicts of a topic, such as: show dragon
+  tracker marks TOPIC [--all]          the spots he marked on its pictures, with cut-outs to look at
   tracker show tasks|phases|questions|ideas|milestones|decisions|reports [AREA]
   tracker show note NUMBER             one entry in full
 Writing ({roles}):
@@ -323,6 +327,7 @@ class Agents:
             unreported = self.store.timeline.unreported(db)
         counts = [f"{number} {word if number == 1 else many}" for number, word, many in (
             (sum(bool(line.get("said") and line["said"][2]) for line in his), "comment", "comments"),
+            (sum(line.get("marks", 0) for line in his), "mark", "marks"),
             (sum(len(line.get("parts", [0])) for line in his if line.get("said") and line["said"][0]), "verdict", "verdicts"),
             (sum("new task" in line["text"][:40] for line in his), "new task", "new tasks"),
             (sum("new idea" in line["text"][:40] for line in his), "new idea", "new ideas")) if number]
@@ -369,6 +374,7 @@ class Agents:
         top = [f"# {clean(self.settings['project'])}, {when(time.time())}" + (f". Brief {number}" if number else ""), HEADER,
                f"Since {when(since)} ({why}).", *([f"The sync has a problem: {quote(problem, 300)}"] if problem else []),
                "", "## In short", *(milestone or ["No milestone is running or next."]), f"Waits for him: {len(waits)}. New from him: {', '.join(counts) or 'nothing'}.",
+               *self.open_marks(),
                *([f"{unreported['count']} {'commit is' if unreported['count'] == 1 else 'commits are'} newer than the last report. Newest: {quote(unreported['newest'], 120)}"] if unreported else [])]
         bottom = ["More: tracker help"]
         command = f"show said --since {datetime.fromtimestamp(since):%Y-%m-%dT%H:%M}"
@@ -406,7 +412,10 @@ class Agents:
                 newest[row["topic"]] = max(newest.get(row["topic"], 0), row["number"])
         found = []
         for entry in db.execute("SELECT * FROM entries WHERE NOT undone AND at > ? ORDER BY at DESC, id DESC", (since,)):
-            groups = {}
+            groups, marks = {}, Counter()
+            for row in db.execute("SELECT name FROM marks WHERE entry = ?", (entry["id"],)):  # Also on files the verdict isn't about
+                if place := places.get((entry["area"], row["name"])):
+                    marks[place["topic"], place["number"]] += 1
             for name in json.loads(entry["covers"]):
                 place = places.get((entry["area"], name))
                 if place:
@@ -416,14 +425,14 @@ class Agents:
                 title = places[entry["area"], names[0]]["title"]
                 reworked = any(name in seen and not library.is_seen(json.loads(places[entry["area"], name]["files"]) or seen[name]["files"], seen[name]["files"])
                                for name in names)
-                found.append({"at": entry["at"], "title": title, "area": entry["area"], "round": number, "names": names,
+                found.append({"marks": marks[topic, number], "at": entry["at"], "title": title, "area": entry["area"], "round": number, "names": names,
                               "said": (entry["rating"], entry["version"], entry["comment"]), "older": newest.get(topic, 0) > number, "reworked": reworked,
                               "gone": topic in newest and all(places[entry["area"], name]["files"] == "{}" for name in names)})
         # In the old viewer he rated every file on its own
         merged = []
         for part in found:
             last = merged[-1] if merged else None
-            if last and all(last[key] == part[key] for key in ("title", "area", "round", "said", "older", "reworked", "gone")) and last["at"] - part["at"] < 600:
+            if last and all(last[key] == part[key] for key in ("title", "area", "round", "said", "older", "reworked", "gone", "marks")) and not part["marks"] and last["at"] - part["at"] < 600:
                 last["names"] += part["names"]
             else:
                 merged.append(part)
@@ -433,7 +442,9 @@ class Agents:
             about = ", ".join(clean(name.rpartition("/")[2]) for name in part["names"]) if len(part["names"]) < 3 else f"{len(part['names'])} files"
             hints = [hint for hint, true in (("a newer round has arrived since", part["older"]), ("the files were reworked since", part["reworked"]),
                                         ("these files are gone or only in the game now", part["gone"] and not part["older"])) if true]
-            said = [*([rating.replace("-", " ") + (f" version {clean(version)}" if version else "")] if rating else ["comment"]), *([quote(comment)] if comment else [])]
+            said = [*([rating.replace("-", " ") + (f" version {clean(version)}" if version else "")] if rating else ["comment"] if comment else []), *([quote(comment)] if comment else [])]
+            if part["marks"]:
+                said.append(f"{part['marks']} {'mark' if part['marks'] == 1 else 'marks'} on the picture, see: tracker marks {quote(part['title'])}")
             lines.append({**part, "older": bool(hints), "text": f"HIM {when(part['at'])}, {clean(part['title'])} round {part['round']} ({about}): {': '.join(said)}"
                           + (f" [OLDER: {' and '.join(hints)}]" if hints else "")})
         return lines
@@ -444,7 +455,7 @@ class Agents:
         result, short = [], {}
         for line in lines:
             rating, _, comment = line["said"]
-            if comment:
+            if comment or line["marks"]:
                 result.append(line)
                 continue
             known = short.get((day(line["at"]), rating, line["older"]))
@@ -506,6 +517,54 @@ class Agents:
             if any(before.get(field) != after.get(field) for field in ("title", "text")):
                 authors[row["note"]] = row["who"]
         return authors
+
+    # ---------- Marks ----------
+
+    def topic_names(self):
+        return {item["name"]: topic["name"] for topic in self.store.review.lists()["art"] for part in topic["rounds"] for item in part["pieces"]}
+
+    def open_marks(self):
+        """One line for the brief: how many, and where to read them."""
+        topics, marks = self.topic_names(), [mark for mark in self.store.marks.sent(None) if mark["open"]]
+        if not marks:
+            return []
+        names = list(dict.fromkeys(clean(topics[mark["name"]]) for mark in marks))
+        return [f"Open marks on pictures: {len(marks)}. Read them with tracker marks TOPIC: {', '.join(names[:8])}{', …' if len(names) > 8 else ''}"]
+
+    def marks(self, options):
+        """The spots he marked. {PICTURE id name} becomes the path of a file on the agent's computer (see agent.py)."""
+        topic = self.one_topic(" ".join(options.topic), "art")
+        with self.store.open() as db:
+            names = {row["name"] for row in db.execute("SELECT pieces.name FROM pieces JOIN rounds ON rounds.id = pieces.round WHERE rounds.topic = ?", (topic["id"],))}
+        marks = self.store.marks.sent(names)
+        chosen = [mark for mark in marks if mark["open"] or options.all]
+        older = len([mark for mark in marks if not mark["open"]])
+        lines = [f"# Marks on {clean(topic['name'])}: {len(marks) - older} open" + (f", {older} on older versions" if older else "")]
+        if chosen:
+            lines += ["HIM lines are his words. Positions are in the pixels of the file he looked at. If that is a preview, they are NOT positions in the sprite:",
+                      "find the spot with the cut-out. It shows the spot twice, clean and with his line."]
+        for mark in chosen:
+            (left, top), (right, bottom) = ([pick(point[side] for point in mark["points"]) for side in (0, 1)] for pick in (min, max))
+            lines += ["", f"## Mark {mark['number']} on {clean(mark['name'])} ({clean(mark['file'])}), round {mark['round']}, sent {when(mark['said'])}"
+                      + ("" if mark["open"] else " [OLDER: this file is gone or was changed since]"),
+                      f"HIM: {quote(mark['words']) if mark['words'] else '(no words to this mark)'}",
+                      f"Spot: x {left}-{right}, y {top}-{bottom} of {mark['width']}x{mark['height']}" + (f", frame {mark['frame']} of {mark['frames']}" if mark["frames"] else "")]
+            if not mark["frames"] and mark["width"] > 3 * mark["height"]:
+                lines.append("This is a wide strip. The tracker doesn't know where its frames begin, so there is only the position.")
+            stem = re.sub(r"[^a-z0-9]+", "-", mark["name"].lower()).strip("-")[-60:]
+            place = f"{stem}-frame-{mark['frame']}" if mark["frames"] else stem
+            if mark["spot"]:
+                lines.append(f"Cut-out: {{PICTURE {mark['spot']} {place}-mark-{mark['number']}.png}}")
+            if mark["whole"]:
+                lines.append(f"Whole picture with all marks: {{PICTURE {mark['whole']} {place}-all.png}}")
+            if not mark["spot"]:
+                lines.append("There is no cut-out of it. Look at the position in the file.")
+        if older and not options.all:
+            lines += ["", f"{older} on older versions: tracker marks {quote(topic['name'])} --all"]
+        return "\n".join(lines) + "\n"
+
+    def pictures(self, options):
+        return json.dumps(self.store.marks.pictures(options.names))
 
     # ---------- Details ----------
 

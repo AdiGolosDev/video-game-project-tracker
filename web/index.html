@@ -132,18 +132,39 @@
 </template>
 
 <dialog id="large" aria-label="Enlarged art">
-  <div id="picture"></div>
+  <div id="view">
+    <div id="picture" tabindex="-1"></div>
+    <canvas id="ink"></canvas>
+    <button id="previous" class="side" aria-label="Previous image" title="Previous (left arrow key)">←</button>
+    <button id="next" class="side" aria-label="Next image" title="Next (right arrow key)">→</button>
+    <p id="mark-hint" hidden>Draw around a spot, or tap it</p>
+    <div id="mark-words" hidden>
+      <span class="badge"></span>
+      <textarea rows="2" maxlength="2000" placeholder="What is wrong here?" aria-label="Your words to this mark"></textarea>
+      <button data-delete>Delete</button>
+      <button data-ok class="primary">OK</button>
+    </div>
+  </div>
   <div id="tools">
     <span id="caption" role="status"></span>
-    <button data-zoom="out" title="Smaller (- key)" aria-label="Smaller">−</button>
-    <output id="zoom-level"></output>
-    <button data-zoom="in" title="Bigger (+ key)" aria-label="Bigger">+</button>
-    <button data-zoom="fit" title="Fit the window (0 key)">Fit</button>
-    <button data-zoom="one" title="Real size (1 key)">1:1</button>
-    <button id="close" title="Close (Esc key)" aria-label="Close">✕</button>
+    <div id="frames" hidden>
+      <button id="frame-back" aria-label="One frame back" title="One frame back (, key)">‹</button>
+      <button id="play" title="Play or pause (space bar)"></button>
+      <button id="frame-on" aria-label="One frame on" title="One frame on (. key)">›</button>
+      <input id="frame" type="range" min="1" step="1" value="1" aria-label="Frame">
+      <output id="frame-number"></output>
+    </div>
+    <div class="row">
+      <button id="mark" title="Mark spots on the picture (M key)">Mark</button>
+      <div id="mark-list" aria-label="Marks on this picture" hidden></div>
+      <button data-zoom="out" title="Smaller (- key)" aria-label="Smaller">−</button>
+      <output id="zoom-level"></output>
+      <button data-zoom="in" title="Bigger (+ key)" aria-label="Bigger">+</button>
+      <button data-zoom="fit" title="Fit the window (0 key)">Fit</button>
+      <button data-zoom="one" title="Real size (1 key)">1:1</button>
+      <button id="close" title="Close (Esc key)" aria-label="Close">✕</button>
+    </div>
   </div>
-  <button id="previous" class="side" aria-label="Previous image" title="Previous (left arrow key)">←</button>
-  <button id="next" class="side" aria-label="Next image" title="Next (right arrow key)">→</button>
 </dialog>
 
 <template id="card">
@@ -160,6 +181,10 @@
       <select aria-label="Round" hidden></select>
     </div>
     <div class="info files"></div>
+    <div class="marks row" hidden>
+      <button>Mark a spot</button>
+      <span class="info"></span>
+    </div>
     <div class="info moving" hidden></div>
     <div class="updated" hidden>Changed since you rated it</div>
     <div class="hint" hidden>

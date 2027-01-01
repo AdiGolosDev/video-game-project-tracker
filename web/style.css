@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
   --page: #17161d; --card: #22212a; --raised: #302e3a; --line: #3b3947;
-  --text: #eeecf4; --dim: #a5a2b3; --accent: #7cc4e8; --warn: #f1c75b;
+  --text: #eeecf4; --dim: #a5a2b3; --accent: #7cc4e8; --warn: #f1c75b; --mark: #ffd21f;
   --checks: repeating-conic-gradient(#c9c9cf 0 25%, #b5b5bd 0 50%) 0 0 / 24px 24px;
 }
 * { box-sizing: border-box; }
@@ -133,13 +133,33 @@ textarea { width: 100%; min-height: 76px; padding: 8px 10px; resize: vertical; b
 #bar-volume { width: 110px; }
 
 #large { width: 100vw; height: 100vh; max-width: none; max-height: none; padding: 0; border: 0; overflow: hidden; background: #0f0e13; color: inherit; }
-#picture { position: absolute; inset: 0 0 56px; overflow: hidden; touch-action: none; cursor: grab; }
+#large[open] { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
+#view { position: relative; }
+#picture { position: absolute; inset: 0; overflow: hidden; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#picture.marking { cursor: crosshair; }
+#picture:focus { outline: none; }
+#ink { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#mark-hint { position: absolute; inset: 10px 10px auto; width: fit-content; margin: 0 auto; padding: 6px 12px; border-radius: 99px; background: var(--raised); font-size: 13px; text-align: center; pointer-events: none; }
+/* At the top, because the keyboard of a phone covers the bottom */
+#mark-words { position: absolute; inset: 10px 10px auto; display: flex; align-items: center; gap: 8px; max-width: 620px; margin: 0 auto; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+#mark-words textarea { flex: 1; min-width: 0; min-height: 0; resize: none; }
+.badge { display: inline-grid; flex: none; place-items: center; min-width: 24px; height: 24px; padding: 0 4px; border-radius: 99px; background: var(--mark); color: #000; font-size: 13px; font-weight: 700; }
 #picture.dragging { cursor: grabbing; }
-#picture img { position: absolute; top: 0; left: 0; max-width: none; background: var(--checks); user-select: none; -webkit-user-drag: none; }
-#tools { position: absolute; inset: auto 0 0; display: flex; align-items: center; gap: 8px; height: 56px; padding: 0 16px; border-top: 1px solid var(--line); background: var(--card); }
-#caption { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#picture canvas { position: absolute; top: 0; left: 0; max-width: none; background: var(--checks); }
+#tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 16px; border-top: 1px solid var(--line); background: var(--card); }
+#caption { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #zoom-level { min-width: 52px; text-align: center; font-variant-numeric: tabular-nums; }
-.side { position: absolute; top: calc(50% - 68px); width: 48px; height: 80px; font-size: 24px; }
+#tools .row { flex-wrap: nowrap; min-width: 0; }
+#frames { display: flex; align-items: center; gap: 6px; }
+#frames button { min-width: 40px; }
+#frame-number { min-width: 76px; text-align: right; font-variant-numeric: tabular-nums; }
+#mark { flex: none; }
+#mark[aria-pressed=true] { background: var(--mark); color: #000; font-weight: 600; }
+#mark-list { display: flex; gap: 6px; min-width: 0; overflow-x: auto; }
+#mark-list button { flex: none; min-width: 32px; padding-inline: 6px; border-radius: 99px; }
+#mark-list .unsent-mark { border-color: var(--mark); }
+#mark-list [aria-pressed=true] { background: var(--mark); color: #000; font-weight: 600; }
+.side { position: absolute; top: calc(50% - 40px); width: 48px; height: 80px; font-size: 24px; }
 #previous { left: 10px; }
 #next { right: 10px; }
 
@@ -250,6 +270,9 @@ dialog .problem { margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; b
 .seen [aria-pressed=false] img { max-height: 120px; }
 .seen a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); font-size: 13px; }
 .place { display: contents; }
+.mark-list { display: grid; gap: 10px; margin: 8px 0; }
+.mark-list > div { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 6px 10px; }
+.mark-list img { grid-column: 1 / -1; display: block; max-width: 100%; border-radius: 6px; }
 .seen:has(.sideways) { flex-basis: 100%; }
 .seen .sideways { flex-basis: 100%; }
 .seen .sideways > div > * { margin: 0; }
@@ -298,8 +321,14 @@ dialog .problem { margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; b
   .editor { padding-bottom: env(safe-area-inset-bottom); }
   .editor .head { flex-wrap: wrap; }
   #large { height: 100dvh; }
-  #picture { inset: 0 0 100px; }
-  #tools { flex-wrap: wrap; justify-content: center; gap: 4px 8px; height: 100px; padding: 4px 12px; }
-  #caption { flex: 0 0 100%; text-align: center; }
-  #tools button { min-width: 44px; }
+  #tools { gap: 4px; padding: 4px 8px calc(4px + env(safe-area-inset-bottom)); }
+  #caption, #frames, #tools .row { flex: 0 0 100%; }
+  #caption { text-align: center; }
+  #tools .row { justify-content: center; gap: 4px; }
+  #tools button { min-width: 42px; padding-inline: 8px; }
+  #zoom-level { min-width: 40px; }
+  #frame { flex: 1; min-width: 0; min-height: 44px; }
+  /* Two fingers do this on a phone */
+  #tools [data-zoom=in], #tools [data-zoom=out], #tools [data-zoom=one] { display: none; }
+  #picture.marking ~ .side { display: none; }
 }

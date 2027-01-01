@@ -1,0 +1,230 @@
+"""Marks: spots he draws on a picture, each with his own words.
+
+A mark belongs to a file name and to exactly the version he saw (`version` is the fingerprint the page shows), never to
+a newer one. Until he sends it with a verdict or a comment it is a draft, like typed text.
+His browser also makes the pictures for the agents: it shows what he saw, and the server needs no image library.
+"""
+
+import base64
+import binascii
+import json
+import re
+import secrets
+import time
+import zlib
+
+from review import Refused
+
+MOST_MARKS = 30  # On one version of a picture
+MOST_DRAFTS = 200
+MOST_POINTS = 400
+LONGEST_WORDS = 2000
+LARGEST_PICTURE = 3_000_000  # Bytes
+LARGEST_SIDE = 4096
+KEY = re.compile(r"[0-9a-f]{32}")
+VERSION = re.compile(r"[0-9a-f]{20}")
+TABLES = """
+CREATE TABLE IF NOT EXISTS marks (
+    id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, -- Made in the browser, so sending it twice doesn't make two
+    name TEXT NOT NULL, version TEXT NOT NULL, number INTEGER NOT NULL,
+    file TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, -- The picture he drew on
+    frame INTEGER NOT NULL, frames INTEGER NOT NULL, -- From 1. Both are 0 if it doesn't move
+    points TEXT NOT NULL, words TEXT NOT NULL, at REAL NOT NULL,
+    entry INTEGER, -- What he sent it with. Empty: a draft
+    spot TEXT, -- The cut-out
+    UNIQUE (name, version, number)
+);
+-- The whole picture with all marks of this frame
+CREATE TABLE IF NOT EXISTS mark_pictures (
+    name TEXT NOT NULL, version TEXT NOT NULL, frame INTEGER NOT NULL, picture TEXT NOT NULL, PRIMARY KEY (name, version, frame)
+);
+"""
+
+
+def clean_png(data):
+    """Returns the PNG with nothing but the picture in it, or refuses."""
+    if len(data) > LARGEST_PICTURE:
+        raise Refused("This picture is too big.")
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise Refused("Only PNG pictures work here.")
+    clean, at, kinds = bytearray(data[:8]), 8, []
+    while at + 12 <= len(data):
+        size, kind = int.from_bytes(data[at:at + 4], "big"), data[at + 4:at + 8]
+        end = at + 12 + size
+        if end > len(data) or zlib.crc32(data[at + 4:end - 4]) != int.from_bytes(data[end - 4:end], "big"):
+            break
+        if not kinds:
+            sides = [int.from_bytes(data[at + 8 + side:at + 12 + side], "big") for side in (0, 4)]
+            if kind != b"IHDR" or size != 13 or not all(0 < side <= LARGEST_SIDE for side in sides):
+                break
+        kinds.append(kind)
+        if kind in (b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND"):
+            clean += data[at:end]
+        if kind == b"IEND":
+            if b"IDAT" in kinds:
+                return bytes(clean)
+            break
+        at = end
+    raise Refused("This picture is damaged.")
+
+
+def whole_number(value, least, most):
+    if type(value) is not int or not least <= value <= most:
+        raise Refused("This mark can't be read.")
+    return value
+
+
+class Marks:
+    def __init__(self, store):
+        self.store = store
+        self.folder = store.data / "marks"
+        self.folder.mkdir(mode=0o700, exist_ok=True)
+
+    def for_page(self):
+        """All drafts, and what he sent about the versions that are shown now."""
+        shown = {(item["name"], item["token"]) for topic in self.store.review.lists()["art"] for part in topic["rounds"] for item in part["pieces"]}
+        with self.store.open() as db:
+            return [self.visible(row) for row in db.execute("SELECT * FROM marks ORDER BY number")
+                    if row["entry"] is None or (row["name"], row["version"]) in shown]
+
+    @staticmethod
+    def visible(row):
+        return {**{key: row[key] for key in ("key", "name", "version", "number", "file", "width", "height", "frame", "frames", "words")},
+                "points": json.loads(row["points"]), "sent": row["entry"] is not None, "pictured": row["spot"] is not None}
+
+    # ---------- Drawing ----------
+
+    def save(self, key, name, version, file, width, height, frame, frames, points, words, number):
+        """Saves a new or a changed draft. Returns its number, which can be another one if two devices took the same."""
+        if not (isinstance(key, str) and KEY.fullmatch(key) and isinstance(version, str) and VERSION.fullmatch(version)
+                and isinstance(name, str) and isinstance(file, str) and 0 < len(file) <= 300 and "/" not in file):
+            raise Refused("This mark can't be read.")
+        if not isinstance(words, str) or len(words) > LONGEST_WORDS:
+            raise Refused(f"At most {LONGEST_WORDS} characters fit to a mark.")
+        for side in (width, height):
+            whole_number(side, 1, 100_000)
+        whole_number(frames, 0, 100_000)
+        whole_number(frame, min(frames, 1), frames)
+        whole_number(number, 1, 10_000)
+        if not isinstance(points, list) or not 1 <= len(points) <= MOST_POINTS or any(not isinstance(point, list) or len(point) != 2 for point in points):
+            raise Refused("This mark can't be read.")
+        for x, y in points:
+            whole_number(x, 0, width)
+            whole_number(y, 0, height)
+        with self.store.change(revision=False) as db:
+            known = db.execute("SELECT * FROM marks WHERE key = ?", (key,)).fetchone()
+            if known:
+                if known["entry"] is not None:
+                    raise Refused("This mark was sent already.")
+                db.execute("UPDATE marks SET points = ?, words = ? WHERE id = ?", (json.dumps(points), words, known["id"]))
+                return known["number"]
+            if db.execute("SELECT 1 FROM pieces WHERE area = 'art' AND name = ?", (name,)).fetchone() is None:
+                raise Refused("This picture is gone. Reload the page.")
+            numbers = {row["number"] for row in db.execute("SELECT number FROM marks WHERE name = ? AND version = ?", (name, version))}
+            drafts = db.execute("SELECT COUNT(*) FROM marks WHERE entry IS NULL").fetchone()[0]
+            if len(numbers) >= MOST_MARKS or drafts >= MOST_DRAFTS:
+                raise Refused(f"At most {MOST_MARKS} marks fit on a picture." if len(numbers) >= MOST_MARKS else "Send some of your marks first.")
+            if number in numbers:
+                number = max(numbers) + 1
+            db.execute("INSERT INTO marks (key, name, version, number, file, width, height, frame, frames, points, words, at) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (key, name, version, number, file, width, height, frame, frames, json.dumps(points), words, time.time()))
+            return number
+
+    def remove(self, key):
+        """Takes a draft away. What he sent stays."""
+        with self.store.change(revision=False) as db:
+            row = db.execute("SELECT * FROM marks WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                return
+            if row["entry"] is not None:
+                raise Refused("This mark was sent already.")
+            db.execute("DELETE FROM marks WHERE id = ?", (row["id"],))
+            old = [row["spot"]]
+            place = (row["name"], row["version"], row["frame"])
+            if not db.execute("SELECT 1 FROM marks WHERE name = ? AND version = ? AND frame = ?", place).fetchone():
+                old += [whole["picture"] for whole in db.execute("SELECT picture FROM mark_pictures WHERE name = ? AND version = ? AND frame = ?", place)]
+                db.execute("DELETE FROM mark_pictures WHERE name = ? AND version = ? AND frame = ?", place)
+        self.forget(old)
+
+    def add_pictures(self, key, spot=None, whole=None):
+        """The cut-out of a draft, and the whole picture of its frame."""
+        try:
+            pictures = [clean_png(base64.b64decode(picture, validate=True)) if picture else None for picture in (spot, whole)]
+        except (TypeError, ValueError, binascii.Error):
+            raise Refused("This picture is damaged.") from None
+        names = []
+        for picture in pictures:
+            names.append(secrets.token_hex(16) if picture else None)
+            if picture:
+                (self.folder / f"{names[-1]}.png").write_bytes(picture)
+        old = []
+        try:
+            with self.store.change(revision=False) as db:
+                row = db.execute("SELECT * FROM marks WHERE key = ?", (key,)).fetchone()
+                if row is None:
+                    raise Refused("This mark is gone.")
+                if names[0]:
+                    if row["entry"] is not None:
+                        raise Refused("This mark was sent already.")
+                    db.execute("UPDATE marks SET spot = ? WHERE id = ?", (names[0], row["id"]))
+                    old.append(row["spot"])
+                if names[1]:
+                    place = (row["name"], row["version"], row["frame"])
+                    old += [whole["picture"] for whole in db.execute("SELECT picture FROM mark_pictures WHERE name = ? AND version = ? AND frame = ?", place)]
+                    db.execute("INSERT OR REPLACE INTO mark_pictures VALUES (?, ?, ?, ?)", (*place, names[1]))
+        except BaseException:
+            self.forget(names)
+            raise
+        self.forget(old)
+
+    def forget(self, names):
+        for name in filter(None, names):
+            (self.folder / f"{name}.png").unlink(missing_ok=True)
+
+    # ---------- Sending, as a part of what he says ----------
+
+    def drafts(self, keys, names):
+        """Checks the marks that go along with what he says about these files. Returns the names they are on."""
+        if not isinstance(keys, list) or len(keys) > MOST_DRAFTS or not all(isinstance(key, str) for key in keys):
+            raise Refused("These marks can't be read.")
+        with self.store.open() as db:
+            rows = [db.execute("SELECT * FROM marks WHERE key = ? AND entry IS NULL", (key,)).fetchone() for key in keys]
+        if not all(row and row["name"] in names for row in rows):
+            raise Refused("A mark is gone or was sent already. Reload the page.")
+        return list(dict.fromkeys(row["name"] for row in rows))
+
+    def about(self, db, entry):
+        """What he marked with one entry, for the history."""
+        return [{key: row[key] for key in ("number", "name", "frame", "frames", "words")} | {"picture": row["spot"] and f"/mark/{row['spot']}.png"}
+                for row in db.execute("SELECT * FROM marks WHERE entry = ? ORDER BY name, number", (entry,))]
+
+    # ---------- For the agents ----------
+
+    def sent(self, names):
+        """[{..., picture, whole, open}] of these files, newest version first. open: the file is still as he saw it, and its round is in the running."""
+        current = {}
+        for topic in self.store.review.lists()["art"]:
+            for part in topic["rounds"]:
+                for item in part["pieces"]:
+                    if part["state"] == "open":
+                        current.setdefault(item["name"], set()).add(item["token"])
+        with self.store.open() as db:
+            wholes = {(row["name"], row["version"], row["frame"]): row["picture"] for row in db.execute("SELECT * FROM mark_pictures")}
+            rounds = {row["name"]: row["number"] for row in db.execute(
+                "SELECT pieces.name, rounds.number FROM pieces JOIN rounds ON rounds.id = pieces.round WHERE pieces.area = 'art'")}
+            return [{**dict(row), "points": json.loads(row["points"]), "whole": wholes.get((row["name"], row["version"], row["frame"])),
+                     "round": rounds.get(row["name"]), "open": row["version"] in current.get(row["name"], ())}
+                    for row in db.execute("SELECT marks.*, entries.at AS said FROM marks JOIN entries ON entries.id = marks.entry ORDER BY marks.entry DESC, marks.name, marks.number")
+                    if names is None or row["name"] in names]
+
+    def pictures(self, names):
+        """{name: picture as text} of marks he sent."""
+        with self.store.open() as db:
+            known = {row["spot"] for row in db.execute("SELECT spot FROM marks WHERE entry IS NOT NULL")} | {row["picture"] for row in db.execute("SELECT picture FROM mark_pictures")}
+        found = {}
+        for name in names:
+            file = self.folder / f"{name}.png"
+            if name in known and file.exists():
+                found[name] = base64.b64encode(file.read_bytes()).decode()
+        return found

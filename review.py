@@ -282,9 +282,9 @@ class Review:
 
     @staticmethod
     def said(db):
-        """Returns {(area, name): [entries, newest first]} without what he took back."""
+        """Returns {(area, name): [entries, newest first]} without what he took back, and without those that only have marks."""
         said = {}
-        for row in db.execute("SELECT * FROM entries WHERE NOT undone ORDER BY id DESC"):
+        for row in db.execute("SELECT * FROM entries WHERE NOT undone AND (rating IS NOT NULL OR comment IS NOT NULL) ORDER BY id DESC"):
             for name in json.loads(row["covers"]):
                 said.setdefault((row["area"], name), []).append(row)
         return said
@@ -304,7 +304,7 @@ class Review:
                     if covers:
                         lines.append({"id": entry["id"], "at": entry["at"], "kind": "said", "names": covers, "rating": entry["rating"],
                                       "comment": entry["comment"], "version": entry["version"],
-                                      "pictures": self.old_pictures(entry, covers)})
+                                      "pictures": self.old_pictures(entry, covers), "marks": self.store.marks.about(db, entry["id"])})
                 for event in db.execute("SELECT * FROM events WHERE area = ? AND kind = 'changed'", (row["area"],)):
                     if event["name"] in names:
                         lines.append({"at": event["at"], "kind": "changed", "names": [event["name"]]})
@@ -351,7 +351,7 @@ class Review:
         for line in lines:
             last = merged[-1] if merged else None
             same = last and all(last.get(key) == line.get(key) for key in ("kind", "rating", "comment", "version"))
-            if same and not line.get("pictures") and line["at"] and last["at"] and last["at"] - line["at"] < UNDO_SECONDS and not set(last["names"]) & set(line["names"]):
+            if same and not line.get("pictures") and not line.get("marks") and line["at"] and last["at"] and last["at"] - line["at"] < UNDO_SECONDS and not set(last["names"]) & set(line["names"]):
                 last["names"] += line["names"]
             else:
                 merged.append(line)
@@ -365,14 +365,15 @@ class Review:
             raise Refused("This is gone. Reload the page.")
         return self.rounds[number]
 
-    def say(self, number, token, rating=None, comment="", name=None, folder=None, version=None):
-        """Saves a verdict, a comment or both, for a whole round or for one file in it. Returns the id of the entry."""
+    def say(self, number, token, rating=None, comment="", name=None, folder=None, version=None, marks=()):
+        """Saves a verdict, a comment, marks on the pictures or all of it, for a whole round or for one file in it.
+        Returns the id of the entry."""
         if rating is not None and rating not in RATINGS:
             raise Refused(f"Unknown rating: {rating}")
         if not isinstance(comment, str) or len(comment) > LONGEST_TEXT:
             raise Refused("This comment is too long.")
         comment = comment.strip()
-        if rating is None and not comment:
+        if rating is None and not comment and not marks:
             raise Refused("Write a comment first.")
         with self.store.lock:
             part = self.get_round(number)
@@ -389,6 +390,10 @@ class Review:
                     raise Refused(f"{name} is no longer there. Reload the page.")
             if token != newest:
                 raise Refused("A newer version just arrived. Look at it, then decide.")
+            if marks:
+                marked = self.store.marks.drafts(marks, [item["name"] for item in part["pieces"]] if name is None else [name])
+                if rating is None and not comment:
+                    targets = [item for item in part["pieces"] if item["name"] in marked]
             # The game loads these files, so a click must never change anything about them.
             if rating and (not targets or any(is_used(item["folder"]) for item in targets)):
                 raise Refused("What the game uses can only get comments.")
@@ -397,7 +402,7 @@ class Review:
             if rating and area == "art":
                 self.check_moves(targets, rating, whole=name is None)
             own = name is not None and len([item for item in part["pieces"] if not is_used(item["folder"])]) > 1
-            return self.write(part, targets, rating, comment, version if area == "effects" else None, own, name)
+            return self.write(part, targets, rating, comment, version if area == "effects" else None, own, name, marks)
 
     def check_moves(self, targets, rating, whole):
         target = POTENTIAL if rating == "approved" else DRAFT
@@ -410,7 +415,7 @@ class Review:
                     way_out = f" To leave it out, give {item['name']} another verdict on its own." if whole and len(targets) > 1 else ""
                     raise Refused(f"Nothing was saved: {target} already has {path.name}.{way_out}")
 
-    def write(self, part, targets, rating, comment, version, own, name):
+    def write(self, part, targets, rating, comment, version, own, name, marks=()):
         area, now = part["area"], time.time()
         names = list(dict.fromkeys(item["name"] for item in targets))
         seen = {item["name"]: {"folder": item["_"]["folder"], "files": item["_"]["files"]} for item in targets}
@@ -421,6 +426,8 @@ class Review:
                 row = db.execute("SELECT * FROM feedback WHERE area = ? AND name = ?", (area, item["name"])).fetchone()
                 before["feedback"][item["name"]] = dict(row) if row else None
                 before["folders"][item["name"]] = item["folder"]
+                if rating is None and not comment:
+                    continue  # Only marks. They have a place of their own
                 if rating is None:
                     db.execute("INSERT INTO feedback (area, name, comment) VALUES (?, ?, ?) "
                                "ON CONFLICT (area, name) DO UPDATE SET comment = excluded.comment", (area, item["name"], comment))
@@ -435,10 +442,12 @@ class Review:
             if rating == "approved":
                 before["replaced"] = self.replace_older(db, part["topic"], part["id"])
             db.execute("DELETE FROM drafts WHERE round = ? AND name = ?", (part["id"], name or ""))
-            return db.execute(
+            entry = db.execute(
                 "INSERT INTO entries (at, area, covers, own, rating, comment, version, seen, snapshot, undo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (now, area, json.dumps(names), own, rating, comment or None, version, json.dumps(seen), history.head(self.store.data),
                  json.dumps(before))).lastrowid
+            db.executemany("UPDATE marks SET entry = ? WHERE key = ?", [(entry, key) for key in marks])
+            return entry
 
     @staticmethod
     def want_move(db, name, target, files):
@@ -470,6 +479,7 @@ class Review:
             for part in before["replaced"]:
                 db.execute("UPDATE rounds SET state = 'open', replaced_by = NULL WHERE id = ? AND replaced_by = ?", (part, before["round"]))
             db.execute("UPDATE entries SET undone = 1 WHERE id = ?", (number,))
+            db.execute("UPDATE marks SET entry = NULL WHERE entry = ?", (number,))  # Drafts again
             if entry["comment"]:
                 row = db.execute("SELECT text FROM drafts WHERE round = ? AND name = ?", (before["round"], before["draft"])).fetchone()
                 text = "\n".join(filter(None, [entry["comment"], row and row["text"]]))

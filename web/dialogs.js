@@ -194,7 +194,7 @@ const time = at => new Date(at * 1000).toLocaleTimeString("en-GB", { hour: "2-di
 
 // null for a kind of line this page doesn't know
 function historyLine(entry, body) {
-  const { at, kind, names, rating, comment, version, pictures } = entry;
+  const { at, kind, names, rating, comment, version, pictures, marks = [] } = entry;
   const line = element("div", "", "line");
   const today = at && new Date(at * 1000).toDateString() === new Date().toDateString();
   const when = today ? `Today ${time(at)}` : at ? day(at) : "before the tracker";
@@ -214,8 +214,29 @@ function historyLine(entry, body) {
   const about = names.length > 3 ? count(names.length) : names.join(", ");
   line.append(element("div", [when, verdict, about].filter(Boolean).join(" · "), "info"));
   if (comment) line.append(element("p", comment));
+  if (marks.length) line.append(markList(marks));
   if (pictures.length) line.append(oldPictures(pictures, body));
   return line;
+}
+
+// What he marked: the number, his words and the cut-out
+function markList(marks) {
+  const list = element("div", "", "mark-list");
+  for (const { number, name, frame, frames, words, picture } of marks) {
+    const row = element("div");
+    const text = element("div");
+    text.append(element("p", words || "(no words)"), element("div", [name, frames && `frame ${frame} of ${frames}`].filter(Boolean).join(" · "), "info"));
+    row.append(element("span", number, "badge"), text);
+    if (picture) {
+      const image = element("img");
+      image.src = picture;
+      image.alt = `Mark ${number}: the spot without and with the line`;
+      image.loading = "lazy";
+      row.append(image);
+    }
+    list.append(row);
+  }
+  return list;
 }
 
 // True if the text reached the clipboard. The page runs on plain http, where navigator.clipboard doesn't exist.

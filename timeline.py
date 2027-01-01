@@ -61,10 +61,11 @@ class Timeline:
                 return None, None
             line = lines.setdefault((place["topic"], day_of(at)), {
                 "kind": "review", "area": area, "topic": place["topic"], "title": place["title"], "at": at,
-                "verdicts": {}, "comments": 0, "arrived": 0, "changed": 0})
+                "verdicts": {}, "comments": 0, "marks": 0, "arrived": 0, "changed": 0})
             line["at"] = max(line["at"], at)
             return line, place["number"]
 
+        marks = {row["entry"]: row["number"] for row in db.execute("SELECT entry, COUNT(*) AS number FROM marks WHERE entry IS NOT NULL GROUP BY entry")}
         for entry in db.execute("SELECT * FROM entries WHERE NOT undone AND at IS NOT NULL ORDER BY id"):
             touched = []
             for name in json.loads(entry["covers"]):
@@ -73,6 +74,7 @@ class Timeline:
                     continue
                 if entry["rating"]:
                     line["verdicts"].setdefault(number, {})[name] = (entry["rating"], entry["version"], entry["own"], places[entry["area"], name]["files"] != "{}")
+                line["marks"] += marks.pop(entry["id"], 0)  # All of them are on files of one round
                 if entry["comment"] and line not in touched:
                     line["comments"] += 1
                     touched.append(line)

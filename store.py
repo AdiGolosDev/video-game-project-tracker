@@ -13,6 +13,7 @@ import time
 
 import agents
 import library
+import marks
 import notes
 import review
 import timeline
@@ -63,10 +64,11 @@ class Store:
         self.call = None  # The key of the agent's command that runs right now
         self.review = review.Review(self)
         self.notes = notes.Notes(self)
+        self.marks = marks.Marks(self)
         self.timeline = timeline.Timeline(self)
         with self.open() as db:
             db.execute("PRAGMA journal_mode = WAL")
-            db.executescript(TABLES + review.TABLES + notes.TABLES + agents.TABLES)
+            db.executescript(TABLES + review.TABLES + notes.TABLES + marks.TABLES + agents.TABLES)
             db.execute("BEGIN IMMEDIATE")
             for table, column in agents.NEW_COLUMNS:  # Since the first version
                 if column.split()[0] not in [row["name"] for row in db.execute(f"PRAGMA table_info({table})")]:
@@ -246,7 +248,7 @@ class Store:
             if not (self.notes.photos / photo.name).exists():
                 shutil.copy2(photo, self.notes.photos / photo.name)
         with self.open() as db:
-            db.executescript(TABLES + review.TABLES + notes.TABLES + agents.TABLES)
+            db.executescript(TABLES + review.TABLES + notes.TABLES + marks.TABLES + agents.TABLES)
         with self.change() as db:  # A new revision makes the running server read everything again
             self.review.adopt(db)
         return before

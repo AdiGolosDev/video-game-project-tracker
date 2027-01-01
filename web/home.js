@@ -73,12 +73,13 @@ function noteWords({ type, state, added }) {
     ?? (added ? "Milestone added" : state === "next" ? "Milestone next" : "Milestone back to planned");
 }
 
-function reviewWords({ title, verdicts, comments, arrived, changed }) {
+function reviewWords({ title, verdicts, comments, marks, arrived, changed }) {
   const parts = verdicts.map(({ round, rating, version, others }) => {
     const more = [version, others && `${plural(others, "file")} judged differently`].filter(Boolean).join(", ");
     return `round ${round} ${VERDICTS[rating].toLowerCase()}${more ? ` (${more})` : ""}`;
   });
   if (comments) parts.push(plural(comments, "comment"));
+  if (marks) parts.push(plural(marks, "mark"));
   if (arrived) parts.push(plural(arrived, "new file"));
   if (changed) parts.push(`${plural(changed, "file")} reworked`);
   return `${title}: ${parts.join(", ")}`;

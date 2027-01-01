@@ -11,6 +11,8 @@ I'm building it for my own game, a typing roguelike. It's early and changes ofte
 - **The server** runs `tracker.py`: the website, the ratings and the history of old versions. It needs Python 3.12 and git.
 - **The computer with the game** runs `sync.py` every few minutes. It sends new files over SSH, fetches your ratings and moves approved art. It needs Python 3.12, ffmpeg and git.
 
+Draw around the spot you mean on a picture, or on one frame of an animation, and write a few words to it. Your agents get your words, the position and a cut-out of the spot.
+
 You judge what your agents made, and keep your tasks and ideas next to it. Nothing you say is ever deleted, and a wrong tap can be undone right after.
 
 Settings: [settings.example.toml](settings.example.toml) and [sync.example.toml](sync.example.toml). Start files for systemd and macOS are in `deploy/`. Choose the password with `tracker.py set-password`, and look at `sync.py --trial` before the first real sync.
@@ -20,6 +22,8 @@ Settings: [settings.example.toml](settings.example.toml) and [sync.example.toml]
 `agent.py` is the command agents use on the computer with the game (call it `tracker`). `tracker brief --role planner` prints a short text: what you said since their last session, what waits for you, and what is open. They can add tasks and the phases of a milestone, propose ideas, hand things to you and say what is new in a round. They can't approve, answer or sign off anything for you: the server refuses it.
 
 After a phase or at the end of a session an agent reports with one command: what it did, problems, what you should test, what is next. The test then waits for you, and you say "Done" or send it back with a few words. Files, verdicts and commits arrive by themselves. If there are commits without a report, the page says so. When you tell an agent to check the tracker, `tracker news ID` shows only what is new since it last looked.
+
+`tracker marks TOPIC` shows the spots you marked, and saves the cut-outs on the agent's computer.
 
 The names of the roles stand in the server's settings (see `settings.example.toml`).
 
