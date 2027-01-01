@@ -27,6 +27,7 @@ CODE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CODE))
 
 import connection  # noqa: E402
+import agent  # noqa: E402
 import agents  # noqa: E402
 import history  # noqa: E402
 import library  # noqa: E402
@@ -1439,6 +1440,32 @@ class MarksTest(TrackerTest):
         with self.assertRaises(Refused):
             self.draw()
 
+    def test_a_slow_connection_never_costs_his_words(self):
+        keys = [self.draw(words=f"spot {number}", frame=number, frames=9)[0] for number in range(1, 6)]
+        for key in keys:
+            self.store.marks.add_pictures(key, self.text(png()), self.text(png(90, 80)))
+        self.send(keys)
+        settings = sync.load_settings(self.root / "sync.toml")
+        text, real, asked = self.tracker_text("marks", "slime"), agent.ask, []
+
+        def slow(settings, words):
+            asked.append(len(words) - 1)
+            if len(asked) == 2:
+                raise subprocess.TimeoutExpired("ssh", 60)
+            return real(settings, words)
+
+        with unittest.mock.patch.object(agent, "ask", slow):
+            result = agent.with_pictures(settings, text)
+        self.assertEqual((asked, result.count("(this picture is missing)")), ([3, 3], 7))
+        self.assertTrue(all(f'HIM: "spot {number}"' in result for number in range(1, 6)))
+        self.assertIn("again fetches the rest", result)
+        self.assertNotIn("missing", self.tracker("marks", "slime"))  # The same command again
+        self.assertEqual(len(list((self.root / "cut-outs").glob("*.png"))), 10)
+        self.assertEqual(list((self.root / "cut-outs").glob("*.tmp")), [])
+
+    def tracker_text(self, *words):
+        return agents.Agents(self.store, {**tracker.DEFAULTS, "project": "Demo"}).run(list(words))
+
     def test_agents_only_get_pictures_of_marks(self):
         key = self.draw()[0]
         self.store.marks.add_pictures(key, self.text(png()))
@@ -1447,6 +1474,14 @@ class MarksTest(TrackerTest):
         self.send([key])
         self.assertEqual(list(json.loads(self.tracker("pictures", name, "x"))), [name])
         self.assertIn("REFUSED", self.tracker("marks", "nothing", works=False))
+        # Saved with the backups, and back from there. Drafts aren't
+        self.store.marks.add_pictures(self.draw(frame=1, frames=2)[0], self.text(png(5, 5)), self.text(png(6, 6)))
+        self.sync()
+        copies = self.root / "state/backups"
+        self.assertEqual([file.name for file in (copies / "marks").iterdir()], [f"{name}.png"])
+        new = Store(self.root / "new")
+        new.restore(next(copies.glob("*.db")))
+        self.assertEqual((new.marks.folder / f"{name}.png").read_bytes(), png())
         old = self.root / "cut-outs/old.png"
         put(old, at=int(time.time()) - 15 * 86400)
         self.tracker("marks", "slime")

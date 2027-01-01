@@ -236,7 +236,7 @@ class Store:
         return target
 
     def restore(self, file):
-        """Puts a backup back, with the photos that lie next to it. The state before is kept as its own backup."""
+        """Puts a backup back, with the photos and the pictures of marks that lie next to it. The state before is kept as its own backup."""
         with contextlib.closing(sqlite3.connect(f"{file.resolve().as_uri()}?mode=ro", uri=True)) as source:
             if source.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise Refused("This backup is damaged.")
@@ -244,9 +244,10 @@ class Store:
             before = self.backup("before-restore-" + time.strftime("%Y-%m-%d-%H%M%S"))
             with self.lock, self.open() as db:
                 source.backup(db)
-        for photo in (file.parent / "photos").glob("*.jpg"):
-            if not (self.notes.photos / photo.name).exists():
-                shutil.copy2(photo, self.notes.photos / photo.name)
+        for name, folder in (("photos/*.jpg", self.notes.photos), ("marks/*.png", self.marks.folder)):
+            for picture in file.parent.glob(name):
+                if not (folder / picture.name).exists():
+                    shutil.copy2(picture, folder / picture.name)
         with self.open() as db:
             db.executescript(TABLES + review.TABLES + notes.TABLES + marks.TABLES + agents.TABLES)
         with self.change() as db:  # A new revision makes the running server read everything again

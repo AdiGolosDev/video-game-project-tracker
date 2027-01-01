@@ -27,6 +27,7 @@ from pathlib import Path
 import agents
 import history
 import receive
+from marks import PICTURE_NAME
 from server import TrackerServer
 from notes import PHOTO_NAME
 from review import Refused
@@ -81,7 +82,8 @@ def sync_finish(store, settings, options):
     store.finish_sync(report["moves"])
     newest = max(store.backups.glob("tracker-????-??-??.db"), default=None) or store.backup()
     return {"status": status_text(store, settings), "backup": newest.name,
-            "photos": [photo.name for photo in store.notes.photos.glob("*.jpg")]}
+            "photos": [photo.name for photo in store.notes.photos.glob("*.jpg")],
+            "marks": [f"{name}.png" for name in sorted(store.marks.sent_pictures()) if (store.marks.folder / f"{name}.png").exists()]}
 
 
 def serve(store, settings):
@@ -137,9 +139,10 @@ def main():
                     print(f"Saved {store.backup(f'before-{options.command}-' + time.strftime('%Y-%m-%d-%H%M%S'))}")
                 print("\n".join((store.review.tidy if options.command == "tidy" else store.notes.import_all)(plan, options.trial)))
             case "sync-photo":
-                if not PHOTO_NAME.fullmatch(options.name):
+                folder = store.notes.photos if PHOTO_NAME.fullmatch(options.name) else store.marks.folder if PICTURE_NAME.fullmatch(options.name) else None
+                if folder is None:
                     raise Refused("Not a photo.")
-                print(json.dumps({"content": base64.b64encode((store.notes.photos / options.name).read_bytes()).decode()}))
+                print(json.dumps({"content": base64.b64encode((folder / options.name).read_bytes()).decode()}))
             case "agent":
                 agent(store, settings, options.words)
             case "sync-begin":

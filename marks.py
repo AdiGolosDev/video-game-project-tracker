@@ -21,6 +21,7 @@ MOST_POINTS = 400
 LONGEST_WORDS = 2000
 LARGEST_PICTURE = 3_000_000  # Bytes
 LARGEST_SIDE = 4096
+PICTURE_NAME = re.compile(r"[0-9a-f]{32}\.png")
 KEY = re.compile(r"[0-9a-f]{32}")
 VERSION = re.compile(r"[0-9a-f]{20}")
 TABLES = """
@@ -218,11 +219,16 @@ class Marks:
                     for row in db.execute("SELECT marks.*, entries.at AS said FROM marks JOIN entries ON entries.id = marks.entry ORDER BY marks.entry DESC, marks.name, marks.number")
                     if names is None or row["name"] in names]
 
+    def sent_pictures(self):
+        """The names of the pictures of all marks he sent."""
+        with self.store.open() as db:
+            return {row[0] for row in db.execute(
+                "SELECT spot FROM marks WHERE entry IS NOT NULL AND spot IS NOT NULL UNION SELECT picture FROM mark_pictures JOIN marks USING (name, version, frame) "
+                "WHERE entry IS NOT NULL")}
+
     def pictures(self, names):
         """{name: picture as text} of marks he sent."""
-        with self.store.open() as db:
-            known = {row["spot"] for row in db.execute("SELECT spot FROM marks WHERE entry IS NOT NULL")} | {row["picture"] for row in db.execute("SELECT picture FROM mark_pictures")}
-        found = {}
+        known, found = self.sent_pictures(), {}
         for name in names:
             file = self.folder / f"{name}.png"
             if name in known and file.exists():

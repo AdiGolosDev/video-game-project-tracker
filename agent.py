@@ -21,6 +21,7 @@ import sync
 
 SETTINGS = sync.SETTINGS
 PICTURE = re.compile(r"\{PICTURE ([0-9a-f]{32}) ([a-z0-9-]{1,100}\.png)\}")
+AT_ONCE = 3  # Pictures asked for in one go, so a slow connection doesn't run into the time limit
 KEPT_DAYS = 14  # Cut-outs that nobody asked for again are deleted. The server still has them
 WRITING = ("add", "start", "hand", "done", "round", "report")
 
@@ -131,11 +132,15 @@ def with_pictures(settings, text):
         if file.exists():
             file.touch()
     missing = [number for number, file in files.items() if not file.exists()]
-    if missing:
-        for number, content in json.loads(ask(settings, ["pictures", *missing])).items():
-            if number in files:
-                files[number].write_bytes(base64.b64decode(content))
-    return PICTURE.sub(lambda found: str(files[found[1]]) if files[found[1]].exists() else "(this picture is missing)", text)
+    with contextlib.suppress(Refused, connection.Unreachable, subprocess.TimeoutExpired):  # His words count more than the pictures
+        for start in range(0, len(missing), AT_ONCE):
+            for number, content in json.loads(ask(settings, ["pictures", *missing[start:start + AT_ONCE]])).items():
+                if number in files:
+                    temporary = files[number].with_suffix(".tmp")
+                    temporary.write_bytes(base64.b64decode(content))
+                    temporary.replace(files[number])
+    text = PICTURE.sub(lambda found: str(files[found[1]]) if files[found[1]].exists() else "(this picture is missing)", text)
+    return text + ("\nSome pictures didn't arrive. The same command again fetches the rest.\n" if any(not file.exists() for file in files.values()) else "")
 
 
 def write(settings, words):

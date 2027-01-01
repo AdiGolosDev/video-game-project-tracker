@@ -494,6 +494,7 @@ def sync(settings, server, trial, allow_shrink):
     write_file(game / settings["status_file"], finish["status"])
     fetch_backup(server, finish["backup"], state / "backups")
     fetch_photos(server, finish["photos"], state / "backups/photos")
+    fetch_photos(server, finish["marks"], state / "backups/marks")
     if settings["code_history"]:
         copy_code(server, game, begin["data"])
     # Files that were left out because they are being written, or changed meanwhile, make this differ next time
