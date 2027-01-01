@@ -419,6 +419,16 @@ def fetch_backup(server, name, folder):
         old.unlink()
 
 
+def fetch_photos(server, names, folder):
+    """Photos aren't in the database, so they have their own copy next to its backups."""
+    folder.mkdir(exist_ok=True)
+    for name in names:
+        if Path(name).name == name and not (folder / name).exists():
+            temporary = folder / "new.tmp"
+            temporary.write_bytes(base64.b64decode(server.ask("sync-photo", name)["content"]))
+            temporary.replace(folder / name)
+
+
 # ---------- All together ----------
 
 def sync(settings, server, trial, allow_shrink):
@@ -476,6 +486,7 @@ def sync(settings, server, trial, allow_shrink):
     finish = server.ask("sync-finish", data={"moves": results, "stamp": stamp})
     write_file(game / settings["status_file"], finish["status"])
     fetch_backup(server, finish["backup"], state / "backups")
+    fetch_photos(server, finish["photos"], state / "backups/photos")
     if settings["code_history"]:
         copy_code(server, game, begin["data"])
     # Files that were left out because they are being written, or changed meanwhile, make this differ next time

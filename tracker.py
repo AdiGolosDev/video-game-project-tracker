@@ -6,6 +6,7 @@
     tracker.py backup           copy the database, keeps the last 30 days
     tracker.py restore FILE     put a backup back; the state before is kept
     tracker.py tidy FILE        sort existing files into topics and rounds; --trial only shows it
+    tracker.py import-notes FILE  fill in tasks and ideas from a list; --trial only shows it
     tracker.py sync-...         used by sync.py on the computer with the game
 """
 
@@ -24,12 +25,13 @@ from pathlib import Path
 import history
 import receive
 from server import TrackerServer
+from notes import PHOTO_NAME, PRIORITIES
 from review import Refused
 from store import Store
 
 SETTINGS = Path("~/.config/game-tracker/settings.toml")
 DEFAULTS = {"project": "My game", "data": "~/game-tracker-data", "listen": "0.0.0.0", "port": 8765, "low_space_gb": 20,
-            "allow_this_computer": False}
+            "allow_this_computer": False, "areas": ["Game", "Art", "Music"]}
 
 
 def load_settings(file):
@@ -56,6 +58,7 @@ def status_text(store, project):
         lines += [f"## {area.capitalize()}: {len(waiting)} waiting for review", *waiting, ""]
         if stuck:
             lines += ["Not moved yet:", *stuck, ""]
+    lines += notes_text(store.notes.all())
     lines.append("## Newest ratings")
     with store.open() as db:
         rows = db.execute("SELECT * FROM feedback WHERE rated_at IS NOT NULL ORDER BY rated_at DESC LIMIT 30").fetchall()
@@ -64,6 +67,22 @@ def status_text(store, project):
         comment = ": " + " ".join(row["comment"].split()) if row["comment"] else ""
         lines.append(f"- {datetime.fromtimestamp(row['rated_at']):%Y-%m-%d %H:%M} {row['area']} {row['name']}: **{row['rating']}**{version}{comment}")
     return "\n".join(lines) + "\n"
+
+
+def notes_text(notes):
+    lines = []
+    parts = (
+        ("Waiting for the user", lambda note: note["kind"] in ("task", "milestone") and note["state"] == "waiting" or note["state"] == "next" and note["need"]),
+        ("Milestones running or next", lambda note: note["kind"] == "milestone" and note["state"] in ("now", "next")),
+        ("Being worked on", lambda note: note["kind"] == "task" and note["state"] == "doing"),
+        ("To do", lambda note: note["kind"] == "task" and note["state"] == "todo"),
+        ("Open questions to the user", lambda note: note["kind"] == "question" and note["state"] == "open"),
+    )
+    for name, fits in parts:
+        chosen = sorted(filter(fits, notes), key=lambda note: PRIORITIES.index(note["priority"]))
+        if chosen:
+            lines += [f"## {name}", *(f"- {note['title']}" + (f" (needs: {note['need']})" if note["need"] else "") for note in chosen), ""]
+    return lines
 
 
 def sync_begin(store, settings, options):
@@ -82,7 +101,8 @@ def sync_finish(store, settings, options):
         history.tidy_old(store.data / "old" / report["stamp"])
     store.finish_sync(report["moves"])
     newest = max(store.backups.glob("tracker-????-??-??.db"), default=None) or store.backup()
-    return {"status": status_text(store, settings["project"]), "backup": newest.name}
+    return {"status": status_text(store, settings["project"]), "backup": newest.name,
+            "photos": [photo.name for photo in store.notes.photos.glob("*.jpg")]}
 
 
 def serve(store, settings):
@@ -111,10 +131,12 @@ def main():
     for name in ("serve", "set-password", "backup", "sync-import", "sync-receive", "sync-finish", "sync-backup", "sync-problem"):
         commands.add_parser(name)
     commands.add_parser("sync-begin").add_argument("--trial", action="store_true")
+    commands.add_parser("sync-photo").add_argument("name")
     commands.add_parser("restore").add_argument("file", type=Path)
-    tidy = commands.add_parser("tidy")
-    tidy.add_argument("file", type=Path)
-    tidy.add_argument("--trial", action="store_true")
+    for name in ("tidy", "import-notes"):
+        command = commands.add_parser(name)
+        command.add_argument("file", type=Path)
+        command.add_argument("--trial", action="store_true")
     options = parser.parse_args()
     os.umask(0o077)
     settings = load_settings(options.settings)
@@ -129,11 +151,15 @@ def main():
                 print(f"Saved {store.backup()}")
             case "restore":
                 print(f"Restored. The state before is in {store.restore(options.file)}")
-            case "tidy":
+            case "tidy" | "import-notes":
                 plan = json.loads(options.file.read_text(encoding="utf-8"))
                 if not options.trial:
-                    print(f"Saved {store.backup('before-tidy-' + time.strftime('%Y-%m-%d-%H%M%S'))}")
-                print("\n".join(store.review.tidy(plan, options.trial)))
+                    print(f"Saved {store.backup(f'before-{options.command}-' + time.strftime('%Y-%m-%d-%H%M%S'))}")
+                print("\n".join((store.review.tidy if options.command == "tidy" else store.notes.import_all)(plan, options.trial)))
+            case "sync-photo":
+                if not PHOTO_NAME.fullmatch(options.name):
+                    raise Refused("Not a photo.")
+                print(json.dumps({"content": base64.b64encode((store.notes.photos / options.name).read_bytes()).decode()}))
             case "sync-begin":
                 print(json.dumps(sync_begin(store, settings, options)))
             case "sync-import":

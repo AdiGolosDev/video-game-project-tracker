@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import library
+from notes import LONGEST_PHOTO, PHOTO_NAME
 from review import Refused
 from store import SESSION_DAYS
 
@@ -35,8 +36,10 @@ PAGE = {
     "/player.js": ("player.js", "text/javascript"),
     "/film.js": ("film.js", "text/javascript"),
     "/dialogs.js": ("dialogs.js", "text/javascript"),
+    "/notes.js": ("notes.js", "text/javascript"),
+    "/outbox.js": ("outbox.js", "text/javascript"),
 }
-# What the page can do: address -> (method of Review, needed values, optional values)
+# What the page can do: address -> (method of Review or Notes, needed values, optional values)
 ACTIONS = {
     "/api/say": ("say", ("number", "token"), ("rating", "comment", "name", "folder", "version")),
     "/api/undo": ("undo", ("number",), ()),
@@ -47,6 +50,11 @@ ACTIONS = {
     "/api/alone": ("leave_alone", ("numbers",), ()),
     "/api/join": ("join", ("numbers",), ("topic", "name")),
     "/api/split": ("split", ("number", "names", "name"), ()),
+}
+NOTE_ACTIONS = {
+    "/api/note": ("add", ("key", "text"), ("kind", "area", "priority", "topic", "photos")),
+    "/api/note/change": ("change", ("number", "changes"), ()),
+    "/api/note/undo": ("undo", ("number",), ()),
 }
 PAGE_POLICY = "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 # A picture can contain code (SVG). Opened on its own it must not be able to do anything.
@@ -168,8 +176,14 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/all":
             store = self.server.store
             body = {"project": self.server.settings["project"], "lists": store.review.lists(), "drafts": store.review.drafts(),
+                    "notes": store.notes.all(), "areas": self.server.settings["areas"],
                     "low_space": self.server.low_space(), **store.status()}
             self.reply_cached(encode(body), "application/json")
+        elif path == "/api/note/log":
+            number = parse_qs(address.query).get("number", [""])[0]
+            self.reply_json(200, self.server.store.notes.log(int(number) if number.isdecimal() else 0))
+        elif path.startswith("/photo/") and PHOTO_NAME.fullmatch(path.removeprefix("/photo/")):
+            self.send_file(self.server.store.notes.photos / path.removeprefix("/photo/"), None, True)
         elif path == "/api/history":
             self.reply_json(200, self.server.store.review.history(parse_qs(address.query).get("topic", [""])[0]))
         elif path.startswith("/file/"):
@@ -183,14 +197,15 @@ class Handler(BaseHTTPRequestHandler):
         # Other websites can't send JSON here without permission, so these
         # checks stop them from rating anything.
         origin = self.headers.get("Origin")
-        if self.headers.get("Content-Type") != "application/json":
+        photo = self.path == "/api/photo"
+        if self.headers.get("Content-Type") != ("image/jpeg" if photo else "application/json"):
             self.refuse(415, "JSON only")
             return
         if origin and urlsplit(origin).netloc != self.headers["Host"]:
             self.refuse(403, "Requests from other websites aren't allowed.")
             return
         length = self.headers.get("Content-Length", "")
-        if not length.isdecimal() or int(length) > LONGEST_REQUEST:
+        if not length.isdecimal() or int(length) > (LONGEST_PHOTO if photo and self.logged_in() else LONGEST_REQUEST):
             self.refuse(413, "This text is too long.")
             return
         body = self.rfile.read(int(length))
@@ -198,20 +213,26 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_json(401, {"error": "Please log in again."})
             return
         store = self.server.store
+        if photo:
+            self.reply_json(200, {"name": store.notes.add_photo(body)})
+            return
         try:
             data = json.loads(body)
             if self.path == "/api/login":
                 self.log_in(data["password"])
                 return
-            if self.path not in ACTIONS:
+            if self.path in ACTIONS:
+                place, (name, needed, optional) = store.review, ACTIONS[self.path]
+            elif self.path in NOTE_ACTIONS:
+                place, (name, needed, optional) = store.notes, NOTE_ACTIONS[self.path]
+            else:
                 self.reply_json(404, {"error": "Not found"})
                 return
-            name, needed, optional = ACTIONS[self.path]
             values = {key: data[key] for key in needed} | {key: data[key] for key in optional if key in data}
         except (ValueError, KeyError, TypeError):
             self.reply_json(400, {"error": "This request is incomplete."})
             return
-        self.reply_json(200, {"id": getattr(store.review, name)(**values)})
+        self.reply_json(200, {"id": getattr(place, name)(**values)})
 
     def log_in(self, password):
         address = self.client_address[0]

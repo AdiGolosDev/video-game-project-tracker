@@ -6,11 +6,13 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
 
 import library
+import notes
 import review
 from review import Refused
 
@@ -57,9 +59,10 @@ class Store:
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.review = review.Review(self)
+        self.notes = notes.Notes(self)
         with self.open() as db:
             db.execute("PRAGMA journal_mode = WAL")
-            db.executescript(TABLES + review.TABLES)
+            db.executescript(TABLES + review.TABLES + notes.TABLES)
             db.execute("BEGIN")
             old = any(True for _ in self.review.not_adopted(db))
             db.execute("COMMIT")
@@ -79,13 +82,15 @@ class Store:
             db.close()
 
     @contextlib.contextmanager
-    def change(self, keep=True):
-        """One transaction: everything in it is saved, or nothing. keep=False only tries it out."""
+    def change(self, keep=True, revision=True):
+        """One transaction: everything in it is saved, or nothing. keep=False only tries it out.
+        revision=False: nothing in the review lists changed, so they don't have to be made again."""
         with self.lock, self.open() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 yield db
-                self.set_meta(db, "revision", secrets.token_hex(8))
+                if revision:
+                    self.set_meta(db, "revision", secrets.token_hex(8))
                 db.execute("COMMIT" if keep else "ROLLBACK")
             except BaseException:
                 db.execute("ROLLBACK")
@@ -207,12 +212,17 @@ class Store:
             copy.commit()
         os.chmod(temporary, 0o600)
         temporary.replace(target)
+        # Photos never change, so a link is a full copy that takes no space
+        (self.backups / "photos").mkdir(exist_ok=True)
+        for photo in self.notes.photos.glob("*.jpg"):
+            if not (self.backups / "photos" / photo.name).exists():
+                os.link(photo, self.backups / "photos" / photo.name)
         for old in sorted(self.backups.glob("tracker-????-??-??.db"))[:-KEPT_BACKUPS]:
             old.unlink()
         return target
 
     def restore(self, file):
-        """Puts a backup back. The state before is kept as its own backup."""
+        """Puts a backup back, with the photos that lie next to it. The state before is kept as its own backup."""
         with contextlib.closing(sqlite3.connect(f"{file.resolve().as_uri()}?mode=ro", uri=True)) as source:
             if source.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise Refused("This backup is damaged.")
@@ -220,8 +230,11 @@ class Store:
             before = self.backup("before-restore-" + time.strftime("%Y-%m-%d-%H%M%S"))
             with self.lock, self.open() as db:
                 source.backup(db)
+        for photo in (file.parent / "photos").glob("*.jpg"):
+            if not (self.notes.photos / photo.name).exists():
+                shutil.copy2(photo, self.notes.photos / photo.name)
         with self.open() as db:
-            db.executescript(TABLES + review.TABLES)
+            db.executescript(TABLES + review.TABLES + notes.TABLES)
         with self.change() as db:  # A new revision makes the running server read everything again
             self.review.adopt(db)
         return before

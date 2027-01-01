@@ -45,6 +45,7 @@
 *.bak
 *.log
 feedback.json
+/photos/
 
 # Python and macOS leftovers
 __pycache__/

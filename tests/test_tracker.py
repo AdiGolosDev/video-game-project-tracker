@@ -664,6 +664,103 @@ class ReviewTest(TrackerTest):
         self.assertEqual(len(self.topic("art", "The Card")["rounds"]), 2)
 
 
+def jpeg(picture=b"picture"):
+    """A made-up photo with the notes of a camera in it."""
+    part = lambda kind, text: b"\xff" + bytes([kind]) + (len(text) + 2).to_bytes(2, "big") + text
+    return (b"\xff\xd8" + part(0xE0, b"JFIF") + part(0xE1, b"Exif GPS 12.34 56.78") + part(0xDB, b"table") + part(0xFE, b"made by me")
+            + part(0xDA, b"scan") + picture + b"\xff\xd9trailing GPS")
+
+
+class NotesTest(TrackerTest):
+    def note(self, number):
+        return next(note for note in self.store.notes.all() if note["id"] == number)
+
+    def add(self, text="Bigger hat\nwith a feather", key="key-12345678", **values):
+        return self.store.notes.add(key, text, **values)
+
+    def test_the_first_line_is_the_title_and_sending_twice_makes_one(self):
+        number = self.add(area="Art")
+        self.assertEqual(self.add("something else", area="Game"), number)
+        self.assertEqual(len(self.store.notes.all()), 1)
+        note = self.note(number)
+        self.assertEqual((note["kind"], note["state"], note["title"], note["text"], note["area"], note["made_by"]),
+                         ("idea", "open", "Bigger hat", "with a feather", "Art", "user"))
+        for text in ("", "  \n ", None, 5, "x" * 300):
+            with self.assertRaises(Refused):
+                self.add(text, key="another-key")
+
+    def test_an_idea_becomes_a_task_and_everything_can_be_undone(self):
+        number = self.add()
+        notes = self.store.notes
+        made_task = notes.change(number, {"kind": "task"})
+        self.assertEqual((self.note(number)["state"], self.note(number)["text"]), ("todo", "with a feather"))
+        done = notes.change(number, {"state": "done"})
+        self.assertEqual((self.note(number)["finished_by"], self.note(number)["finished"] is not None), ("user", True))
+        with self.assertRaises(Refused):
+            notes.undo(made_task)  # Something newer happened
+        notes.undo(done)
+        self.assertEqual((self.note(number)["state"], self.note(number)["finished"]), ("todo", None))
+        notes.undo(made_task)
+        self.assertEqual(self.note(number)["kind"], "idea")
+        with self.assertRaises(Refused):
+            notes.undo(made_task)
+        notes.change(number, {"state": "dropped"})
+        self.assertEqual([(line["new"], line["changed"].get("state")) for line in notes.log(number)], [(False, "dropped"), (True, "open")])
+
+    def test_wrong_changes_are_refused(self):
+        number = self.add()
+        for changes in ({"state": "done"}, {"kind": "poem"}, {"priority": "urgent"}, {"made_by": "me"}, {"key": "x"}, {"title": ""}, {"title": None},
+                        {"milestone": number}, {"topic": 999}, {"photos": ["../tracker.db"]}, {"photos": ["0" * 32 + ".jpg"]}, "text"):
+            with self.assertRaises(Refused, msg=changes):
+                self.store.notes.change(number, changes)
+        self.assertEqual(len(self.store.notes.log(number)), 1)
+
+    def test_import_once_with_links(self):
+        self.sync()
+        plan = [{"key": "m1", "kind": "milestone", "title": "First level", "state": "next", "need": "your sprites"},
+                {"key": "t1", "kind": "task", "title": "Draw the slime", "milestone": "m1", "topic": "art/Slime", "idea_of": "user", "source": "PLAN.md"}]
+        self.assertEqual(len(self.store.notes.import_all(plan, trial=True)), 2)
+        self.assertEqual(self.store.notes.all(), [])
+        self.store.notes.import_all(plan, trial=False)
+        self.assertEqual(self.store.notes.import_all(plan, trial=False), [])
+        level, slime = self.store.notes.all()
+        self.assertEqual((slime["milestone"], slime["topic"], slime["source"]), (level["id"], self.topic("art", "Slime")["id"], "PLAN.md"))
+        with self.assertRaises(Refused):
+            self.store.notes.import_all([{"key": "a", "kind": "idea", "title": "ok"}, {"key": "b", "kind": "task", "title": "x", "topic": "art/Nobody"}], trial=False)
+        self.assertEqual(len(self.store.notes.all()), 2)
+        self.sync()
+        status = (self.game / "viewer/tracker-status.md").read_text()
+        self.assertIn("## To do\n- Draw the slime", status)
+        self.assertIn("- First level (needs: your sprites)", status)
+
+    def test_photos_lose_their_notes_and_have_backups(self):
+        name = self.store.notes.add_photo(jpeg())
+        saved = (self.data / "photos" / name).read_bytes()
+        self.assertIn(b"picture", saved)
+        for private in (b"GPS", b"Exif", b"made by me"):
+            self.assertNotIn(private, saved)
+        for wrong in (b"", b"GIF89a", b"\xff\xd8\xff\xe1", b"\xff\xd8\xff\xe1\x00\x00" * 5, b"\xff\xd8<svg onload=x>", jpeg()[:-20]):
+            with self.assertRaises(Refused, msg=wrong):
+                self.store.notes.add_photo(wrong)
+        number = self.add(photos=[name])
+        self.store.backup()
+        self.sync()
+        copies = self.root / "state/backups"
+        self.assertEqual((copies / "photos" / name).read_bytes(), saved)
+        # The server is lost: the copy on the other computer brings back both
+        new = Store(self.root / "new")
+        new.restore(next(copies.glob("tracker-*.db")))
+        self.assertEqual(new.notes.all()[0]["photos"], [name])
+        self.assertEqual((self.root / "new/photos" / name).read_bytes(), saved)
+        self.assertEqual(self.note(number)["photos"], [name])
+
+    def test_notes_dont_touch_the_review_lists(self):
+        self.sync()
+        before = self.store.review.lists()
+        self.add()
+        self.assertIs(self.store.review.lists(), before)
+
+
 class StoreTest(TrackerTest):
     def test_used_files_and_wrong_versions_are_refused(self):
         self.sync()
@@ -691,7 +788,7 @@ class WebsiteTest(TrackerTest):
     def setUp(self):
         super().setUp()
         self.sync()
-        settings = {"project": "Demo", "listen": "127.0.0.1", "port": 0, "low_space_gb": 0, "allow_this_computer": True,
+        settings = {"project": "Demo", "listen": "127.0.0.1", "port": 0, "low_space_gb": 0, "areas": ["Art"], "allow_this_computer": True,
                     "hosts": ["127.0.0.1"], "networks": ["127.0.0.0/8"]}
         self.server = TrackerServer(settings, self.store)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -711,6 +808,29 @@ class WebsiteTest(TrackerTest):
         response = connection.getresponse()
         return response.status, response.read(), response.headers
 
+    def send_photo(self, data, kind="image/jpeg", **headers):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request("POST", "/api/photo", data, {"Content-Type": kind, **({"Cookie": self.cookie} if self.cookie else {}), **headers})
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+
+    def test_notes_and_photos_over_the_website(self):
+        self.log_in()
+        self.assertEqual(self.send_photo(jpeg(), kind="text/plain")[0], 415)
+        self.assertEqual(self.send_photo(jpeg(), Origin="http://evil.example")[0], 403)
+        self.assertEqual(self.send_photo(b"no photo")[0], 409)
+        name = self.send_photo(jpeg(b"p" * 1_000_000))[1]["name"]
+        note = {"key": "0123456789", "text": "Hello", "area": "Art", "photos": [name]}
+        self.assertEqual(self.ask("POST", "/api/note", note)[0], 200)
+        number = json.loads(self.ask("POST", "/api/note", note)[1])["id"]
+        line = json.loads(self.ask("POST", "/api/note/change", {"number": number, "changes": {"kind": "task"}})[1])["id"]
+        everything = json.loads(self.ask("GET", "/api/all")[1])
+        self.assertEqual([(entry["title"], entry["kind"]) for entry in everything["notes"]], [("Hello", "task")])
+        self.assertNotIn("key", everything["notes"][0])
+        self.assertEqual(self.ask("POST", "/api/note/undo", {"number": line})[0], 200)
+        self.assertEqual(self.ask("POST", "/api/note/change", {"number": number, "changes": {"made_by": "x"}})[0], 409)
+
     def log_in(self):
         status, _, headers = self.ask("POST", "/api/login", {"password": PASSWORD})
         self.assertEqual(status, 200)
@@ -723,9 +843,15 @@ class WebsiteTest(TrackerTest):
         for path in ("/app.js", "/api/all", picture, song["small"], song["wave"], "/nothing"):
             self.assertEqual(self.ask("GET", path)[0], 401, path)
         self.assertIn(b'id="password"', self.ask("GET", "/")[1])
-        for action in server.ACTIONS:
+        for action in (*server.ACTIONS, *server.NOTE_ACTIONS):
             self.assertEqual(self.ask("POST", action, {})[0], 401, action)
+        photo = self.store.notes.add_photo(jpeg())
+        self.assertEqual(self.ask("GET", f"/photo/{photo}")[0], 401)
+        self.assertEqual(self.ask("GET", "/api/note/log?number=1")[0], 401)
+        self.assertEqual(self.send_photo(jpeg())[0], 401)
         self.log_in()
+        self.assertEqual(self.ask("GET", f"/photo/{photo}")[0], 200)
+        self.assertEqual(self.ask("GET", "/photo/../tracker.db")[0], 404)
         self.assertEqual(self.ask("GET", picture)[:2], (200, b"cat"))
         self.assertEqual(self.ask("GET", song["small"])[0], 200)
         self.store.set_password("another password")
