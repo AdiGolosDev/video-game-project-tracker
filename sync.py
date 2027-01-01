@@ -44,6 +44,7 @@ DEFAULTS = {
     "old_viewer_port": 0,
     "settle_seconds": 10,
     "code_history": False,
+    "skip": [],
 }
 # Never copied, whatever the settings say
 PRIVATE = ("mcp.json", ".env*", "*.key", "*.pem", ".git")
@@ -139,13 +140,13 @@ def check_old_viewer(port):
                 raise Stop("The old viewer is still running on this computer. Close it, or both would write ratings.")
 
 
-def check_folders(game, folders, copied, allow_shrink):
+def check_folders(game, folders, skip, copied, allow_shrink):
     for folder in folders:
         root = game / folder
         before = sum(1 for path in copied if path.startswith(f"{folder}/"))
         if not root.is_dir():
             raise Stop(f"The folder {folder} is missing. Nothing was copied.")
-        now = len(choose_files(game, [folder], []))
+        now = len(choose_files(game, [folder], [], skip))
         if before and not now:
             raise Stop(f"The folder {folder} is suddenly empty. Nothing was copied.")
         if before >= 20 and now < before / 2 and not allow_shrink:
@@ -305,12 +306,13 @@ def make_small(game, folder, hot, trial):
 
 # ---------- Copying ----------
 
-def choose_files(game, folders, patterns):
-    """Returns {path: file} of everything that is copied."""
+def choose_files(game, folders, patterns, skip):
+    """Returns {path: file} of everything that is copied. Single files in patterns are copied even if skip has their folder."""
     def fits(path, names):
         return any(fnmatch.fnmatch(part, name) for part in path.relative_to(game).parts for name in names)
 
-    chosen = [path for folder in folders for path in library.visible_files(game / folder) if not fits(path, SKIPPED)]
+    chosen = [path for folder in folders for path in library.visible_files(game / folder)
+              if not fits(path, SKIPPED) and not any(path.is_relative_to(game / place) for place in skip)]
     chosen += [path for pattern in patterns for path in sorted(game.glob(pattern)) if path.is_file() and not path.is_symlink()]
     return {path.relative_to(game).as_posix(): path for path in chosen if not fits(path, PRIVATE)}
 
@@ -371,9 +373,10 @@ def fetch_backup(server, name, folder):
 def sync(settings, server, trial, allow_shrink):
     game, state = settings["game"], settings["state"]
     folders = settings["folders"]
+    skip = [*settings["skip"], settings["status_file"]]  # The status is made on the server anyway
     check_old_viewer(settings["old_viewer_port"])
     begin = server.ask("sync-begin", *(["--trial"] if trial else []))
-    check_folders(game, folders, begin["files"], allow_shrink)
+    check_folders(game, folders, skip, begin["files"], allow_shrink)
 
     written_file = state / "written.json"
     texts = read_feedback(game)
@@ -408,7 +411,7 @@ def sync(settings, server, trial, allow_shrink):
 
     small = state / "small"
     small.mkdir(exist_ok=True)
-    files = choose_files(game, folders, settings["files"])
+    files = choose_files(game, folders, settings["files"], skip)
     hot = find_hot(files.values(), settings["settle_seconds"])
     make_small(game, small, hot, trial)
     stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")

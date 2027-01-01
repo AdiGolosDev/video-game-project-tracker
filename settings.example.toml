@@ -6,5 +6,7 @@ low_space_gb = 20              # The page warns below this much free space
 
 # The names and addresses you type into the browser
 hosts = ["tracker.example", "192.0.2.10"]
-# Only devices in these networks get an answer. Leave out 127.0.0.0/8: a public tunnel would come from there.
+# Only devices in these networks get an answer
 networks = ["192.0.2.0/24"]
+# The server itself gets no answer, because a public tunnel would come from there. For trying it out on
+# one computer: allow_this_computer = true and networks = ["127.0.0.0/8"]

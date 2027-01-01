@@ -8,5 +8,7 @@ code_history = true                 # Also keep every branch of the game's git r
 
 # Copied completely
 folders = ["art", "music/exports", "music/in-game", "music/sfx"]
-# Single files, * is allowed
+# Folders or files in there that stay out
+skip = ["art/scratch"]
+# Single files, * is allowed. They are copied even from a folder in skip
 files = ["music/*.md"]

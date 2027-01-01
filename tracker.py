@@ -26,7 +26,8 @@ from server import TrackerServer
 from store import Refused, Store
 
 SETTINGS = Path("~/.config/game-tracker/settings.toml")
-DEFAULTS = {"project": "My game", "data": "~/game-tracker-data", "listen": "0.0.0.0", "port": 8765, "low_space_gb": 20}
+DEFAULTS = {"project": "My game", "data": "~/game-tracker-data", "listen": "0.0.0.0", "port": 8765, "low_space_gb": 20,
+            "allow_this_computer": False}
 
 
 def load_settings(file):

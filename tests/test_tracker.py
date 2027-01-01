@@ -6,6 +6,7 @@ Run: python3 -m unittest discover tests        (needs git and ffmpeg)
 import array
 import http.client
 import io
+import ipaddress
 import json
 import os
 import subprocess
@@ -58,6 +59,9 @@ class TrackerTest(unittest.TestCase):
         put(self.game / "art/finished-inuse/cat.png", "cat")
         put(self.game / "art/tools/secret.key", "key")
         put(self.game / "art/tools/make.py", "code")
+        put(self.game / "art/tools/tmp/keep.png")
+        put(self.game / "art/tools/tmp/scratch.png")
+        put(self.game / ".omp/skills/draw/SKILL.md", "how to draw")
         put_song(self.game / "music/exports/waltz [v1].wav")
         put(self.game / "music/in-game/.gdignore", "")
         put_song(self.game / "music/in-game/theme.wav")
@@ -86,8 +90,9 @@ tracker = "{CODE}/tracker.py"
 tracker_settings = "{self.settings}"
 settle_seconds = {settle}
 status_file = "viewer/tracker-status.md"
-folders = ["art", "music/exports", "music/in-game", "music/sfx"]
-files = ["music/*.md", ".omp/RULES.md"]
+folders = ["art", "music/exports", "music/in-game", "music/sfx", "viewer", ".omp/skills"]
+files = ["music/*.md", ".omp/RULES.md", "art/tools/tmp/keep.png"]
+skip = ["art/tools/tmp"]
 """)
 
     def sync(self, *options, works=True):
@@ -135,7 +140,8 @@ class SyncTest(TrackerTest):
         self.assertIn(".omp/RULES.md", copied)
         self.assertIn("music/NOTES.md", copied)
         self.assertIn("art/tools/make.py", copied)
-        for private in (".omp/mcp.json", "art/tools/secret.key", "viewer/old.py", "art/draft/enemies/slime.png.import"):
+        self.assertLessEqual({"viewer/old.py", ".omp/skills/draw/SKILL.md", "art/tools/tmp/keep.png"}, copied)
+        for private in (".omp/mcp.json", "art/tools/secret.key", "art/tools/tmp/scratch.png", "viewer/tracker-status.md", "art/draft/enemies/slime.png.import"):
             self.assertNotIn(private, copied)
         for path in ("art/draft/enemies/slime.png", "music/exports/waltz [v1].wav"):
             self.assertEqual(library.signature(self.game / path), library.signature(self.data / "files" / path))
@@ -312,7 +318,7 @@ class WebsiteTest(TrackerTest):
     def setUp(self):
         super().setUp()
         self.sync()
-        settings = {"project": "Demo", "listen": "127.0.0.1", "port": 0, "low_space_gb": 0,
+        settings = {"project": "Demo", "listen": "127.0.0.1", "port": 0, "low_space_gb": 0, "allow_this_computer": True,
                     "hosts": ["127.0.0.1"], "networks": ["127.0.0.0/8"]}
         self.server = TrackerServer(settings, self.store)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -363,7 +369,13 @@ class WebsiteTest(TrackerTest):
         self.assertEqual(self.ask("POST", "/api/comment", comment, Content_Type="text/plain")[0], 415)
         self.assertEqual(self.ask("GET", "/", Host="evil.example")[0], 403)
         self.assertEqual(self.item("art", "cat")["comment"], "süß")
-        self.server.networks = []
+        self.server.settings["allow_this_computer"] = False
+        with self.assertRaises((http.client.HTTPException, ConnectionError)):
+            self.ask("GET", "/")
+        self.assertFalse(self.server.verify_request(None, ("127.0.0.1", 1)))
+        self.server.networks = [ipaddress.ip_network("192.0.2.0/24")]
+        self.assertTrue(self.server.verify_request(None, ("192.0.2.7", 1)))
+        self.server.settings["allow_this_computer"] = True
         with self.assertRaises((http.client.HTTPException, ConnectionError)):
             self.ask("GET", "/")
 

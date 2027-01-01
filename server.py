@@ -7,6 +7,7 @@ import json
 import mimetypes
 import re
 import shutil
+import socket
 import sys
 import threading
 import time
@@ -43,6 +44,16 @@ LOCKED_SECONDS = 15 * 60
 SHOWN_ROOTS = [f"{library.ROOTS[area]}/{folder}" for area, folders in library.SHOWN.items() for folder in folders]
 
 
+def is_own_address(address):
+    """Only an address of this computer can be used to open a socket here."""
+    with socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET) as probe:
+        try:
+            probe.bind((address, 0))
+        except OSError:
+            return False
+        return True
+
+
 class TrackerServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -55,9 +66,12 @@ class TrackerServer(ThreadingHTTPServer):
         super().__init__((settings["listen"], settings["port"]), Handler)
 
     def verify_request(self, request, client_address):
-        """A second safety net behind the firewall. This computer itself isn't allowed by default,
-        because that is where a public tunnel would come from."""
-        return any(ipaddress.ip_address(client_address[0]) in network for network in self.networks)
+        """A second safety net behind the firewall. This computer itself gets no answer under any of its
+        addresses, because that is where a public tunnel would come from."""
+        address = client_address[0]
+        if not any(ipaddress.ip_address(address) in network for network in self.networks):
+            return False
+        return self.settings["allow_this_computer"] or not is_own_address(address)
 
     def tries_left(self, address):
         with self.failures_lock:
