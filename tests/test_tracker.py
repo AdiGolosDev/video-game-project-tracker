@@ -1004,6 +1004,7 @@ class AgentTest(TrackerTest):
         self.assertIn(f'answered #{number} "Which pets?": "cat and owl"', self.brief()[0])
         notes.change(number, {"state": "open"})
         notes.change(number, {"title": "Which pets count?"})  # Asked again: the old answer doesn't answer it
+        notes.change(number, {"text": "For the shop", "answer": "cat and owl"})  # Nor does sending it along again
         self.assertEqual(next(note for note in notes.all() if note["id"] == number)["state"], "open")
         notes.change(number, {"answer": "cat, owl and duck"})
         self.assertEqual(next(note for note in notes.all() if note["id"] == number)["state"], "answered")

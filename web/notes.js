@@ -227,7 +227,10 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
       if ((place === "waiting" || place === "questions") && kind === "question") {
         return [button("Answer", () => {
           form.hidden = !form.hidden;
-          if (!form.hidden) field.focus();
+          if (form.hidden) return;
+          if (!field.value) field.value = note.answer ?? ""; // Saved while the question stayed open
+          drawBusy();
+          field.focus();
         })];
       }
       if (kind === "milestone") return [];
@@ -611,16 +614,16 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     function showFields() {
       find(".need").hidden = !["task", "milestone"].includes(kind.value);
       find(".answer").hidden = kind.value !== "question";
+      drawButtons();
     }
-    kind.onchange = showFields;
-    showFields();
-
     // As the fields show it at first, so only what was changed is sent
     const read = () => ({ title: title.value, text: text.value, kind: kind.value, area: area.value, priority: priority.value, need: need.value, answer: answer.value });
     const before = read();
+    const answers = () => note.state === "open" && kind.value === "question" && answer.value.trim() && answer.value !== before.answer;
 
     const drawButtons = () => {
       if (editing !== own) return;
+      editSave.textContent = answers() ? "Save answer" : "Save";
       editSave.disabled = editDrop.disabled = busy || picker.busy();
     };
 
@@ -634,6 +637,7 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
         const changes = { ...Object.fromEntries(Object.entries(now).filter(([name, value]) => value !== before[name])), ...extra };
         if (!["task", "milestone"].includes(now.kind)) delete changes.need;
         if (now.kind !== "question") delete changes.answer;
+        if (answers()) changes.state ??= "answered";
         if (changes.area === "") changes.area = null;
         for (const photo of photos) photo.name ??= (await upload(photo.blob)).name;
         const kept = photos.map(photo => photo.name);
@@ -658,6 +662,8 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
       event.preventDefault();
       save();
     };
+    kind.onchange = showFields;
+    answer.oninput = drawButtons;
 
     const topic = note.topic === null ? null : topicName(note.topic);
     find(".topic").hidden = !topic;
@@ -688,7 +694,7 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     editDrop.hidden = note.state === own.drop.state;
     showProblem(edit, "");
     edit.querySelector(".body").replaceWith(form);
-    drawButtons();
+    showFields();
     if (!edit.open) edit.showModal();
   }
 

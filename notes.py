@@ -133,8 +133,10 @@ class Notes:
                 if not isinstance(value, str) or len(value) > longest:
                     raise Refused("This text is too long.")
                 values[field] = value.strip() or (None if field in ("need", "answer", "area") else "")
-        if before and kind == "question" and values.get("answer") and values.get("state", before["state"]) == "open":
-            values["state"] = "answered"  # Also if he typed it under "Change"
+        # An answer counts wherever he types it. The old one sent again, after the question was opened again, is no new answer.
+        new_answer = values.get("answer") and values["answer"] != before.get("answer")
+        if new_answer and kind == "question" and values.get("state", before.get("state")) == "open":
+            values["state"] = "answered"
         if "title" in values and not values["title"]:
             raise Refused("Write something first.")
         if values.get("milestone") is not None and not db.execute(

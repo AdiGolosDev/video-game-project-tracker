@@ -16,6 +16,8 @@ import { drawWave, now, pause, play, player, seek, setLoop, setOriginal, setVolu
 
 const $ = selector => document.querySelector(selector);
 const STAGE = 300;
+const SWIPE = 50; // This far to the side counts as a swipe
+const SWIPE_EDGE = 24;
 const REFRESH_MS = 5000;
 const PATIENCE_MS = 20000; // A phone that changes networks can leave a request hanging forever
 const SYNC_LATE = 15 * 60; // Seconds
@@ -623,6 +625,26 @@ function makeSong(stage, setDetail) {
   return { show, redraw, seen: () => isCurrent() ? player.state : item.state };
 }
 
+// Calls back with 1 or -1 after a swipe to the left or right. Wide pictures scroll sideways themselves, and at the edge
+// of the screen a swipe belongs to the phone.
+function onSwipe(stage, callback) {
+  let from = null;
+  stage.addEventListener("touchstart", event => {
+    const [touch] = event.touches;
+    const free = event.touches.length === 1 && !event.target.closest(".sideways") && (visualViewport?.scale ?? 1) < 1.01
+      && touch.clientX > SWIPE_EDGE && touch.clientX < innerWidth - SWIPE_EDGE;
+    from = free ? touch : null;
+  }, { passive: true });
+  stage.addEventListener("touchend", event => {
+    if (!from) return;
+    const x = event.changedTouches[0].clientX - from.clientX;
+    const y = event.changedTouches[0].clientY - from.clientY;
+    from = null;
+    if (Math.abs(x) > SWIPE && Math.abs(x) > 2 * Math.abs(y)) callback(x < 0 ? 1 : -1);
+  }, { passive: true });
+  stage.addEventListener("touchcancel", () => { from = null; });
+}
+
 // Returns the card of one topic. update(topic, round) shows its newest state.
 function makeCard(area) {
   const card = $("#card").content.cloneNode(true).firstElementChild;
@@ -756,6 +778,23 @@ function makeCard(area) {
   };
   no.onclick = () => sort(no, "/api/alone", { numbers: round.hint.rounds });
 
+  // Another file of the round on the stage. Only what is shown changes, like a tap in the strip.
+  function pick(piece) {
+    chosen = piece;
+    paint();
+    const button = strip.querySelector("[aria-pressed=true]");
+    if (!button) return;
+    const [from, to] = [strip.getBoundingClientRect(), button.getBoundingClientRect()];
+    if (to.left < from.left || to.right > from.right) strip.scrollLeft += to.left - from.left - (from.width - to.width) / 2;
+  }
+  function turn(direction) {
+    const { pieces } = round;
+    pick(pieces[(pieces.indexOf(item) + direction + pieces.length) % pieces.length]);
+  }
+  const turnButtons = area === "art" ? [...card.querySelectorAll(".turn")] : [];
+  for (const button of turnButtons) button.onclick = () => turn(Number(button.dataset.turn));
+  if (area === "art") onSwipe(find(".stage"), turn);
+
   const more = Object.fromEntries([...card.querySelectorAll("[data-more]")].map(button => [button.dataset.more, button]));
   more.history.onclick = () => showHistory(topic, get);
   more.state.onclick = () => sort(more.state, "/api/state", { number: round.id, state: round.state === "open" ? "aside" : "open" });
@@ -809,10 +848,7 @@ function makeCard(area) {
       if (piece.own) button.dataset.own = piece.rating;
       else delete button.dataset.own;
       button.setAttribute("aria-pressed", piece === item);
-      button.onclick = () => {
-        chosen = piece;
-        paint();
-      };
+      button.onclick = () => pick(piece);
     });
   }
 
@@ -871,6 +907,7 @@ function makeCard(area) {
 
     show({ ...item, state: item.token });
     showInfo();
+    for (const button of turnButtons) button.hidden = round.pieces.length < 2;
     drawStrip();
     drawTitle();
     find(".moving").hidden = !item.moving;
@@ -921,6 +958,11 @@ function makeCard(area) {
     element: card, update, drawSaved, redraw: song?.redraw,
     round: () => round,
     release: () => { round = null; },
+    turn: turnButtons.length ? direction => { if (round.pieces.length > 1) turn(direction); } : null,
+    pick: key => {
+      const piece = round?.pieces.find(other => other.key === key);
+      if (piece && piece !== item) pick(piece);
+    },
     plays: key => area === "music" && item?.key === key,
   };
 }
@@ -994,6 +1036,7 @@ $("#close").onclick = () => large.close();
 // A click next to the picture closes it. Dragging the picture never does.
 $("#picture").onclick = event => { if (event.target === $("#picture")) large.close(); };
 large.onclose = () => {
+  for (const card of cards.values()) if (card.element.isConnected) card.pick(largeKey); // The card shows what was looked at last
   largeKey = largeSource = shownKey = null;
   zoom.clear();
 };
@@ -1047,6 +1090,14 @@ addEventListener("keydown", event => {
   } else if (event.key === " " && player.key && !event.target.closest("button, input, textarea, select, summary, dialog")) {
     event.preventDefault();
     togglePlay();
+  } else if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && !event.shiftKey
+    && !document.querySelector("dialog[open]") && !event.target.closest("input, textarea, select, video")) {
+    // The card the keyboard is on, else the one under the mouse
+    const all = [...cards.values()].filter(card => card.element.isConnected && card.turn);
+    const card = all.find(({ element }) => element.querySelector(":focus-visible")) ?? all.find(({ element }) => element.matches(":hover"));
+    if (!card) return;
+    event.preventDefault();
+    card.turn(event.key === "ArrowRight" ? 1 : -1);
   }
 });
 

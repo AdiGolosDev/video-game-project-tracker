@@ -104,8 +104,14 @@ textarea { width: 100%; min-height: 76px; padding: 8px 10px; resize: vertical; b
 [data-rating=keep-working][aria-pressed=true] { background: #94680f; }
 [data-rating=discard][aria-pressed=true] { background: #96323f; }
 
-.stage { display: grid; place-items: center; height: 300px; overflow: hidden; border-radius: 8px; color: #333; background: var(--checks); }
+/* The buttons stand beside the picture and use the edge of the card, so they cover nothing */
+.show { display: flex; }
+.show:has(.turn:not([hidden])) { margin-inline: -11px; }
+.turn { flex: 0 0 44px; padding: 0; border: 0; background: none; font-size: 36px; line-height: 1; opacity: .75; touch-action: manipulation; }
+.turn:hover { opacity: 1; }
+.stage { flex: 1; min-width: 0; display: grid; place-items: center; height: 300px; overflow: hidden; border-radius: 8px; color: #333; background: var(--checks); }
 .stage img { cursor: zoom-in; }
+.stage > img { max-width: 100%; height: auto; }
 .crisp { image-rendering: pixelated; }
 .stage.song { grid-template-columns: auto 1fr; gap: 14px; height: 110px; padding: 0 14px; background: var(--page); color: var(--dim); }
 #list.effects { grid-template-columns: repeat(auto-fill, minmax(min(620px, 100%), 1fr)); }

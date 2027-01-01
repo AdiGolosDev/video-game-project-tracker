@@ -148,7 +148,11 @@
 
 <template id="card">
   <article class="card">
-    <div class="stage"></div>
+    <div class="show">
+      <button class="turn" data-turn="-1" aria-label="Previous file" title="Previous file (left arrow key)" hidden>‹</button>
+      <div class="stage"></div>
+      <button class="turn" data-turn="1" aria-label="Next file" title="Next file (right arrow key)" hidden>›</button>
+    </div>
     <div class="strip" aria-label="Files of this round" hidden></div>
     <div class="title">
       <h2></h2>
