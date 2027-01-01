@@ -71,7 +71,21 @@ def flush(settings):
 
 
 def role_of(words):
-    return words[words.index("--role") + 1] if "--role" in words[:-1] else None
+    for index, word in enumerate(words):
+        if word.startswith("--role="):
+            return word.partition("=")[2]
+        if word == "--role":
+            return words[index + 1] if index + 1 < len(words) else None
+    return None
+
+
+def explain(problem):
+    """Why there is no connection. A wrong key must not look like being away from home."""
+    if "Permission denied" in str(problem):
+        return "THE SERVER REFUSES THE AGENTS' KEY. This isn't a connection problem: tell the user"
+    if "Host key verification failed" in str(problem) or "REMOTE HOST IDENTIFICATION" in str(problem):
+        return "A DIFFERENT DEVICE ANSWERS, or the server has a new key. If you are at home, tell the user"
+    return "THE TRACKER CAN'T BE REACHED"
 
 
 def refused_before(settings, role):
@@ -90,13 +104,13 @@ def show(text):
     print("".join(letter for letter in text if letter == "\n" or unicodedata.category(letter)[0] != "C").rstrip("\n"))
 
 
-def copy(settings):
+def copy(settings, problem):
     file = settings["game"] / settings["status_file"]
     if not file.exists():
-        return "There is no copy on this computer either."
+        return f"{explain(problem)}. There is no copy on this computer either."
     minutes = (time.time() - file.stat().st_mtime) / 60
     age = f"{minutes:.0f} minutes" if minutes < 120 else f"{minutes / 60:.0f} hours" if minutes < 2880 else f"{minutes / 1440:.0f} days"
-    return f"THE TRACKER CAN'T BE REACHED. This copy is {age} old.\n{file.read_text(encoding='utf-8')}"
+    return f"{explain(problem)}. This copy is {age} old. You can still write: it is saved here and sent later.\n{file.read_text(encoding='utf-8')}"
 
 
 def write(settings, words):
@@ -104,8 +118,8 @@ def write(settings, words):
     file = keep(settings, words)
     try:
         worked, text = flush(settings).get(file) or (False, "Another session is sending it.")
-    except (connection.Unreachable, subprocess.TimeoutExpired):
-        show("NOT SENT: the tracker can't be reached. It is saved on this computer and goes out with the next tracker command or sync.")
+    except (connection.Unreachable, subprocess.TimeoutExpired) as problem:
+        show(f"NOT SENT. {explain(problem)}. It is saved on this computer and goes out with the next tracker command or sync.")
         return 0
     if not worked:
         file.unlink(missing_ok=True)  # The caller reads it right now
@@ -124,6 +138,8 @@ def main():
     file = SETTINGS
     if words[0] == "--settings":
         file, words = Path(words[1]), words[2:]
+    if not words or words[0] in ("--help", "-h"):
+        words = ["help"]
     try:
         settings = sync.load_settings(file)
     except FileNotFoundError:
@@ -141,8 +157,8 @@ def main():
     except Refused as problem:
         show(f"REFUSED: {problem}")
         return 1
-    except (connection.Unreachable, subprocess.TimeoutExpired):
-        show(copy(settings))
+    except (connection.Unreachable, subprocess.TimeoutExpired) as problem:
+        show(copy(settings, problem))
         return 0
     show("\n".join([*(refused_before(settings, role_of(words)) if words[0] == "brief" else []), text]))
     return 0

@@ -10,6 +10,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -752,7 +753,7 @@ class NotesTest(TrackerTest):
         self.sync()
         status = (self.game / "viewer/tracker-status.md").read_text()
         self.assertIn('OLD NOTES #2 "Draw the slime", no area, next', status)
-        self.assertIn('## Milestone\n#1 "First level", next, 0 of 1 tasks done', status)
+        self.assertIn('## Milestone\n#1 "First level", next, not started, 0 of its 1 tasks done', status)
 
     def test_photos_lose_their_notes_and_have_backups(self):
         name = self.store.notes.add_photo(jpeg())
@@ -903,7 +904,7 @@ class AgentTest(TrackerTest):
         before = (self.store.notes.all(), self.store.for_sync())
         for words in (
             ["approve", "slime"], ["rate", "slime", "approved"], ["comment", "slime", "nice"], ["undo", "1"], ["accept", "1"], ["drop", his], ["answer", question, "red"],
-            ["change", his, "--title", "x"], ["say", "1"], ["sync-begin"], ["restore", "x"], ["set-password"], ["sh", "-c", "id"], ["--help"],
+            ["change", his, "--title", "x"], ["say", "1"], ["sync-begin"], ["restore", "x"], ["set-password"], ["sh", "-c", "id"], 
             ["done", his, "--nothing-to-judge", "--role", "planner"], ["done", others, "--nothing-to-judge", "--role", "planner"],
             ["done", question, "--nothing-to-judge", "--role", "planner"], ["done", milestone, "--nothing-to-judge", "--role", "planner"],
             ["start", milestone, "--role", "planner"], ["hand", question, "x", "--role", "planner"], ["add", "decision", "x", "--role", "planner"],
@@ -913,14 +914,48 @@ class AgentTest(TrackerTest):
             self.assertIn("REFUSED", self.tracker(*words, works=False), words)
         self.assertEqual(before, (self.store.notes.all(), self.store.for_sync()))
 
+    def test_what_agents_type(self):
+        self.assertIn("Reading:", self.tracker("--help"))
+        self.assertIn("Reading:", self.tracker())
+        self.assertIn("Only the user can do this", self.tracker("approve", "slime", works=False))
+        number = self.number(self.tracker("add", "task", "-clean up", "--role=art", "--text", "- wings wider\n- cooler", "--priority", "now"))
+        note = next(note for note in self.store.notes.all() if str(note["id"]) == number)
+        self.assertEqual((note["title"], note["text"], note["priority"]), ("-clean up", "- wings wider\n- cooler", "now"))
+        self.assertIn("REFUSED", self.tracker("done", number, "--no", "--role", "art", works=False))
+        self.assertIn("REFUSED", self.tracker("add", "task", "x", "--txt", "typo", "--role", "art", works=False))
+        self.tracker("note", "--did", "-a", "--next", "--b", "--role", "art")
+        self.assertIn('did "-a", next "--b"', self.tracker("show", "sessions"))
+
+    def test_a_lost_answer_never_does_it_twice(self):
+        task = self.number(self.tracker("add", "task", "Once", "--role", "art"))
+        put(self.game / "art/draft/enemies/rock.png")
+        self.sync()
+        for words in (["start", task], ["hand", task, "look"], ["round", "Stone", "--files", "rock", "later", "--changed", "x", "--new-topic"], ["note", "--did", "a", "--next", "b"]):
+            words += ["--role", "art", "--key", secrets.token_hex(16)]
+            real = self.store.change
+
+            def dies_after_the_change(*arguments, **options):
+                if self.store.call is None:
+                    raise ConnectionError  # The change is saved, its answer isn't
+                return real(*arguments, **options)
+
+            with unittest.mock.patch.object(self.store, "change", dies_after_the_change), self.assertRaises(ConnectionError):
+                self.tracker_fast(*words)
+            before = (self.store.notes.all(), self.store.timeline.newest_session(), [topic["id"] for topic in self.store.review.lists()["art"]])
+            self.assertEqual(self.tracker_fast(*words), "This was done before.")
+            self.assertEqual(before, (self.store.notes.all(), self.store.timeline.newest_session(), [topic["id"] for topic in self.store.review.lists()["art"]]))
+        with self.store.open() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM round_notes").fetchone()[0], 1)
+
     def test_the_forced_command_decides_alone(self):
         def forced(original, *asked):
             return subprocess.run([sys.executable, CODE / "tracker.py", "--settings", self.settings, "agent", *asked],
                                   env={**os.environ, "SSH_ORIGINAL_COMMAND": original}, capture_output=True, text=True)
 
         self.assertEqual(forced("hello").stdout, "ok\n")
+        self.assertTrue(forced("").stdout.startswith("Reading:"))  # Who asks for a shell gets the help
         marker = self.root / "marker"
-        for original in ("", "sh", f"touch {marker}", f"hello; touch {marker}", f"hello && touch {marker}", f"$(touch {marker})", f"brief --role planner | tee {marker}",
+        for original in ("sh", f"touch {marker}", f"hello; touch {marker}", f"hello && touch {marker}", f"$(touch {marker})", f"brief --role planner | tee {marker}",
                          "scp -t /", "/usr/libexec/openssh/sftp-server", "rsync --server . /", "'unclosed", f"brief --role planner --since `touch {marker}`"):
             result = forced(original, "brief", "--role", "planner")
             self.assertNotEqual(result.returncode, 0, original)
@@ -1043,7 +1078,10 @@ class AgentTest(TrackerTest):
         put(ssh, "#!/bin/sh\nexit 255\n")
         ssh.chmod(0o700)
         with unittest.mock.patch.dict(os.environ, PATH=f"{self.root}/bin:{os.environ['PATH']}"):
-            self.assertRegex(self.tracker("brief", "--role", "planner"), r"^THE TRACKER CAN'T BE REACHED. This copy is \d+ minutes old.\nCopy from ")
+            self.assertRegex(self.tracker("brief", "--role", "planner"), r"^THE TRACKER CAN'T BE REACHED. This copy is \d+ minutes old. .*\nCopy from ")
+            put(ssh, "#!/bin/sh\necho 'me@nowhere: Permission denied (publickey).' >&2\nexit 255\n")
+            ssh.chmod(0o700)
+            self.assertIn("REFUSES THE AGENTS' KEY", self.tracker("brief", "--role", "planner"))
             for title in ("First", "Second"):
                 self.assertIn("NOT SENT", self.tracker("add", "task", title, "--role", "planner"))
             self.assertIn("NOT SENT", self.tracker("start", "999", "--role", "planner"))

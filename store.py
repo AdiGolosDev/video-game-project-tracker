@@ -60,6 +60,7 @@ class Store:
         for folder in (data, self.files, self.small, self.backups):
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.call = None  # The key of the agent's command that runs right now
         self.review = review.Review(self)
         self.notes = notes.Notes(self)
         self.timeline = timeline.Timeline(self)
@@ -92,6 +93,9 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             try:
                 yield db
+                if self.call:
+                    # In the same transaction as the change: if only the answer gets lost, a retry changes nothing
+                    db.execute("INSERT OR IGNORE INTO agent_calls VALUES (?, ?, ?)", (self.call, time.time(), "This was done before."))
                 if revision:
                     self.set_meta(db, "revision", secrets.token_hex(8))
                 db.execute("COMMIT" if keep else "ROLLBACK")

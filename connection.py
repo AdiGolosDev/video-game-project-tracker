@@ -44,7 +44,7 @@ def find_way(settings, identity="", probe="true"):
     for address in settings["addresses"] or [None]:
         command = ["ssh", *ssh_options(settings, address, identity)]
         try:
-            result = subprocess.run([*command, settings["host"], probe], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+            result = subprocess.run([*command, "--", settings["host"], probe], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
         except subprocess.TimeoutExpired:
             problems.append(f"{address}: no answer")
             continue
@@ -55,4 +55,5 @@ def find_way(settings, identity="", probe="true"):
 
 
 def remote_command(way, host, command):
-    return [*way, host, shlex.join(command)] if way else command
+    # "--": else ssh takes what starts with a dash for an option of its own
+    return [*way, "--", host, shlex.join(command)] if way else command
