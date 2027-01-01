@@ -1,5 +1,7 @@
 // The page itself: sections, tabs, cards, comments, ratings and the enlarged picture.
-// zoom.js moves the enlarged picture, player.js plays the songs, film.js the films with sound effects.
+// zoom.js moves the enlarged picture, player.js plays the songs, film.js the films with sound effects,
+// dialogs.js holds the dialogs of a card.
+import { count, day, roundName, showBelongs, showHistory, showRename, showSplit, VERDICTS } from "/dialogs.js";
 import { makeFilm } from "/film.js";
 import { makeZoom } from "/zoom.js";
 import { drawWave, now, pause, play, player, seek, setLoop, setOriginal, setVolume, waveform } from "/player.js";
@@ -9,51 +11,47 @@ const STAGE = 300;
 const REFRESH_MS = 5000;
 const PATIENCE_MS = 20000; // A phone that changes networks can leave a request hanging forever
 const SYNC_LATE = 15 * 60; // Seconds
+const DRAFT_MS = 500;
+const UNDO_MS = 10000;
+const NEWER = "A newer version just arrived. Look at it, then decide.";
 
-const waiting = item => !["keep-working", "discard"].includes(item.rating) || item.changed_since_rating;
-const marked = (item, rating) => item.rating === rating && !item.changed_since_rating;
-const inDraft = item => item.folder === "draft";
-const exported = item => ["exports", "review"].includes(item.folder);
-// Songs and sound effects aren't moved, so only the rating decides about their tab.
-const RATED_TABS = {
-  "To review": s => exported(s) && (!s.rating || s.changed_since_rating),
-  "Keep working": s => exported(s) && marked(s, "keep-working"),
-  "Approved": s => exported(s) && marked(s, "approved"),
-  "In the game": s => s.folder === "in-game",
-  "Discarded": s => exported(s) && marked(s, "discard"),
-  "All": () => true,
-};
+const used = item => ["finished-inuse", "in-game"].includes(item.folder);
+// The round that still can be worked on
+const working = topic => topic.rounds.find(round => round.state === "open" && round.pieces.some(item => !used(item)));
+// Each tab picks the round of a topic it shows. None: the topic isn't in that tab.
 // Reworked things come back to "To review", so nothing waits unseen in another tab.
+const TABS = {
+  "To review": topic => topic.rounds.find(round => round.status === "review"),
+  "Keep working": topic => {
+    const round = working(topic);
+    const wanted = round && (round.status === "keep-working"
+      || round.pieces.some(item => !used(item) && item.rating === "keep-working" && !item.needs));
+    return wanted ? round : undefined;
+  },
+  "Approved": topic => topic.rounds.find(round => round.status === "approved"),
+  "In the game": topic => topic.rounds.find(round => round.pieces.some(used)),
+  "Discarded": topic => {
+    const round = working(topic);
+    const kept = topic.rounds.some(other => other.status === "approved" || other.pieces.some(used));
+    return round?.status === "discard" && !kept ? round : undefined;
+  },
+  "All": topic => topic.rounds[0],
+};
 const SECTIONS = {
-  art: {
-    label: "Art", items: [], tab: "To review", used: "finished-inuse",
-    tabs: {
-      "To review": p => inDraft(p) && waiting(p),
-      "Keep working": p => inDraft(p) && marked(p, "keep-working"),
-      "Approved": p => p.folder === "finished-potential",
-      "In the game": p => p.folder === "finished-inuse",
-      "Discarded": p => inDraft(p) && marked(p, "discard"),
-      "All": () => true,
-    },
-  },
-  music: {
-    label: "Music", items: [], tab: "To review", used: "in-game",
-    tabs: RATED_TABS,
-  },
-  effects: {
-    label: "Sound effects", items: [], tab: "To review", used: "in-game",
-    tabs: RATED_TABS,
-  },
+  art: { label: "Art", topics: [], tab: "To review" },
+  music: { label: "Music", topics: [], tab: "To review" },
+  effects: { label: "Sound effects", topics: [], tab: "To review" },
 };
 
-const keyOf = item => `${item.section}/${item.folder}/${item.name}`;
 const clock = seconds => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 
 // Cards are kept and updated, not rebuilt, so a refresh never eats a comment.
-const cards = new Map();
+const cards = new Map(); // topic id -> card
+const looking = new Map(); // topic id -> the round chosen in its card, until the tab changes
+const rounds = new Map(); // round id -> round
 let section = SECTIONS[location.hash.slice(1)] ? location.hash.slice(1) : "art";
 let offline = false;
-let unsaved = 0;
+let leaving = false;
 // Requests go out one after another, so a rating never overtakes a comment.
 let queue = Promise.resolve();
 
@@ -61,40 +59,62 @@ function showError(text) {
   $("#error").textContent = text;
   $("#error").hidden = !text;
 }
+$("#error").onclick = () => showError("");
+
+// ---------- Requests ----------
 
 // Typed comments stay on this device until the server has them, even if the page is closed.
 function toLogin() {
-  unsaved = 0;
+  leaving = true;
   location.replace("/login" + location.hash);
   return new Error("Please log in again.");
 }
 
-function post(url, data) {
-  const request = queue.then(async () => {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-      signal: AbortSignal.timeout(PATIENCE_MS),
-    });
-    if (response.status === 401) throw toLogin();
-    if (!response.ok) throw new Error((await response.json()).error);
-  });
-  queue = request.catch(() => {});
-  return request;
+function queued(task) {
+  const result = queue.then(task);
+  queue = result.catch(() => {});
+  return result;
+}
+
+async function request(url, options) {
+  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(PATIENCE_MS) });
+  if (response.status === 401) throw toLogin();
+  if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? response.statusText);
+  return response.json();
+}
+
+const get = url => queued(() => request(url));
+const post = (url, data) => queued(() => request(url, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(data),
+}));
+
+// Sorting by hand. Typed text goes first, because rounds can be joined.
+async function act(url, data) {
+  flushDrafts();
+  await post(url, data);
+  showError("");
+  await load();
 }
 
 // Loading waits in the same queue, so it never brings back an older comment.
+let adopted = false;
 function load() {
-  const loading = queue.then(async () => {
+  return queued(async () => {
     try {
-      const response = await fetch("/api/all", { signal: AbortSignal.timeout(PATIENCE_MS) });
-      if (response.status === 401) throw toLogin();
-      if (!response.ok) throw new Error(response.statusText);
-      const all = await response.json();
-      for (const [name, part] of Object.entries(SECTIONS)) {
-        part.items = all.lists[name].map(item => ({ ...item, section: name }));
+      const all = await request("/api/all");
+      rounds.clear();
+      for (const [area, part] of Object.entries(SECTIONS)) {
+        part.topics = all.lists[area];
+        for (const topic of part.topics) {
+          for (const round of topic.rounds) {
+            rounds.set(round.id, round);
+            for (const item of round.pieces) item.key = `${area}/${item.folder}/${item.name}`;
+          }
+        }
       }
+      serverDrafts = all.drafts;
       drawStatus(all);
     } catch {
       offline = true;
@@ -103,11 +123,12 @@ function load() {
     }
     if (offline) showError("");
     offline = false;
+    if (!adopted) adoptStored();
+    adopted = true;
+    for (const entry of drafts.values()) if (entry.failed && rounds.has(entry.number)) sendDraft(entry);
     draw();
     if (large.open) drawLarge();
-  });
-  queue = loading.catch(console.error);
-  return queue;
+  }).catch(console.error);
 }
 
 function ago(seconds) {
@@ -132,75 +153,197 @@ async function keepFresh() {
   setTimeout(keepFresh, REFRESH_MS);
 }
 
+// ---------- Typed text ----------
+
+// A draft is "unsent" while it is in this map. Until then it is also kept in localStorage.
+const drafts = new Map(); // key -> { number, name, text, base, timer, failed }
+let serverDrafts = {}; // round id -> { file name or "": text }
+
+const draftKey = (number, name) => `draft/${number}/${name}`;
+const serverDraft = (number, name) => serverDrafts[number]?.[name] ?? "";
+
+function setServerDraft(number, name, text) {
+  if (text.trim()) (serverDrafts[number] ??= {})[name] = text;
+  else delete serverDrafts[number]?.[name];
+}
+
+function store({ number, name, text, base }) {
+  localStorage.setItem(draftKey(number, name), JSON.stringify({ text, base }));
+}
+
+function forget(key) {
+  clearTimeout(drafts.get(key)?.timer);
+  drafts.delete(key);
+  localStorage.removeItem(key);
+}
+
+function keepDraft(entry) {
+  drafts.set(draftKey(entry.number, entry.name), entry);
+  store(entry);
+  clearTimeout(entry.timer);
+  entry.timer = setTimeout(sendDraft, DRAFT_MS, entry);
+}
+
+async function sendDraft(entry) {
+  clearTimeout(entry.timer);
+  entry.timer = null;
+  entry.failed = false;
+  const { number, name, text } = entry;
+  const key = draftKey(number, name);
+  try {
+    await post("/api/draft", { number, name, text });
+    setServerDraft(number, name, text);
+    // It may have been said meanwhile, or typed on
+    if (drafts.get(key) === entry) {
+      entry.base = text;
+      if (entry.text === text) forget(key);
+      else store(entry);
+    }
+  } catch {
+    entry.failed = true; // The next refresh tries again
+  }
+  for (const card of cards.values()) card.drawSaved();
+}
+
+function flushDrafts() {
+  for (const entry of drafts.values()) if (rounds.has(entry.number)) sendDraft(entry);
+}
+
+// Text that never reached the server, for example because the phone lost its connection.
+function adoptStored() {
+  for (const stored of Object.keys(localStorage)) {
+    const [, place, rest] = stored.match(/^draft\/(\d+|art|music|effects)\/(.*)$/s) ?? [];
+    if (!place) continue;
+    const { text, base, before } = JSON.parse(localStorage.getItem(stored));
+    let number = Number(place);
+    let name = rest;
+    // Older pages kept a comment per file, not per round
+    const old = Number.isNaN(number);
+    if (old) {
+      const round = SECTIONS[place].topics.flatMap(topic => topic.rounds).find(other => other.pieces.some(item => item.name === rest));
+      if (!round) continue;
+      number = round.id;
+      if (round.pieces.length === 1) name = "";
+    }
+    if (!rounds.has(number)) continue;
+    const server = serverDraft(number, name);
+    localStorage.removeItem(stored);
+    if (text === server || old && text === before) continue;
+    // Another device may have saved something meanwhile. Then both stay.
+    const merged = !old && base === server ? text : [server, text].filter(Boolean).join("\n");
+    const entry = { number, name, text: merged, base: server };
+    drafts.set(draftKey(number, name), entry);
+    store(entry);
+    sendDraft(entry);
+  }
+}
+
+// ---------- The undo bar ----------
+
+let undoTimer = null;
+function showUndo(text, id) {
+  const label = document.createElement("span");
+  const button = document.createElement("button");
+  label.textContent = text;
+  button.textContent = "Undo";
+  button.onclick = async () => {
+    button.disabled = true;
+    clearTimeout(undoTimer);
+    try {
+      flushDrafts(); // The server puts the comment back in front of what is typed now
+      await post("/api/undo", { number: id });
+      showError("");
+      await load();
+    } catch (problem) {
+      showError(`Not undone: ${problem.message}`);
+    }
+    if (button.isConnected) $("#undo").hidden = true; // Not a newer bar
+  };
+  $("#undo").replaceChildren(label, button);
+  $("#undo").hidden = false;
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(() => { $("#undo").hidden = true; }, UNDO_MS);
+}
+
 // ---------- Sections, tabs and the list ----------
 
 function pressable(parent, label, onclick) {
   const button = document.createElement("button");
-  const count = document.createElement("span");
-  count.className = "count";
-  button.append(label, count);
+  const number = document.createElement("span");
+  number.className = "count";
+  button.append(label, number);
   button.onclick = onclick;
   parent.append(button);
-  return (pressed, number) => {
+  return (pressed, value) => {
     button.setAttribute("aria-pressed", pressed);
-    count.textContent = number;
+    number.textContent = value;
   };
+}
+
+// Another tab shows its own rounds again
+function startAfresh() {
+  looking.clear();
+  for (const card of cards.values()) card.release();
+  scrollTo(0, 0);
+  draw();
 }
 
 function openTab(name) {
   SECTIONS[section].tab = name;
-  scrollTo(0, 0);
-  draw();
+  startAfresh();
+  $("#tabs [aria-pressed=true]").scrollIntoView({ block: "nearest", inline: "center" }); // On a phone the row is wider than the screen
 }
 
 function openSection(name) {
   section = name;
   history.replaceState(null, "", `#${name}`); // A reload opens the same section
   drawTabs();
-  scrollTo(0, 0);
-  draw();
+  startAfresh();
 }
 
 const sectionButtons = Object.entries(SECTIONS).map(([name, part]) => [name, pressable($("#sections"), part.label, () => openSection(name))]);
 let tabButtons = [];
 function drawTabs() {
   $("#tabs").replaceChildren();
-  tabButtons = Object.keys(SECTIONS[section].tabs).map(name => [name, pressable($("#tabs"), name, () => openTab(name))]);
+  tabButtons = Object.keys(TABS).map(name => [name, pressable($("#tabs"), name, () => openTab(name))]);
 }
 
-function visible(item) {
-  const words = $("#search").value.trim().toLowerCase();
-  const part = SECTIONS[section];
-  return part.tabs[part.tab](item) && `${item.name} ${item.comment}`.toLowerCase().includes(words);
+function matches(topic, words) {
+  if (!words) return true;
+  const texts = topic.rounds.flatMap(round => [...round.pieces.flatMap(item => [item.name, ...item.files]), round.last?.comment ?? ""]);
+  return [topic.name, ...texts].join("\n").toLowerCase().includes(words);
 }
 
 function draw() {
-  const { items, tabs, tab } = SECTIONS[section];
-  for (const [name, update] of sectionButtons) update(name === section, SECTIONS[name].items.filter(SECTIONS[name].tabs["To review"]).length || "");
-  for (const [name, update] of tabButtons) update(name === tab, items.filter(tabs[name]).length);
+  const { topics, tab } = SECTIONS[section];
+  const size = (list, name) => list.filter(TABS[name]).length;
+  for (const [name, update] of sectionButtons) update(name === section, size(SECTIONS[name].topics, "To review") || "");
+  for (const [name, update] of tabButtons) update(name === tab, size(topics, name));
 
   const list = $("#list");
   list.className = section;
-  const box = document.activeElement.matches("#list textarea") ? document.activeElement : null;
-  const typing = box?.closest(".card");
-  const selection = box && [box.selectionStart, box.selectionEnd];
+  const focus = list.contains(document.activeElement) ? document.activeElement : null;
+  const typing = focus?.matches("textarea") ? focus.closest(".card") : null;
+  const selection = typing && [focus.selectionStart, focus.selectionEnd];
   // The card the user looks at stays where it is on the screen. At the very
   // top nothing is held in place, so new things are seen right away.
-  const top = $("header").offsetHeight;
+  const top = $("header").offsetHeight || $("#sections").offsetHeight; // On a phone only the sections stay
   const anchor = typing ?? (scrollY > 0 ? [...list.children].find(card => card.getBoundingClientRect().bottom > top) : null);
   const anchorTop = anchor?.getBoundingClientRect().top;
 
-  const existing = new Set(Object.values(SECTIONS).flatMap(part => part.items.map(keyOf)));
-  for (const key of cards.keys()) if (!existing.has(key)) cards.delete(key);
+  const existing = new Set(Object.values(SECTIONS).flatMap(part => part.topics.map(topic => topic.id)));
+  for (const id of cards.keys()) if (!existing.has(id)) cards.delete(id);
+  const words = $("#search").value.trim().toLowerCase();
   const wanted = [];
-  for (const item of items) {
-    const key = keyOf(item);
+  for (const topic of topics) {
+    let card = cards.get(topic.id);
+    const picked = TABS[tab](topic);
     // A card doesn't leave the tab while the user is typing in it.
-    const inUse = typing && cards.get(key)?.element === typing;
-    if (!visible(item) && !inUse) continue;
-    if (!cards.has(key)) cards.set(key, makeCard(section));
-    cards.get(key).update(item);
-    wanted.push(cards.get(key).element);
+    const inUse = typing && card?.element === typing;
+    if (!inUse && !(picked && matches(topic, words))) continue;
+    if (!card) cards.set(topic.id, card = makeCard(topic.area));
+    card.update(topic, picked);
+    wanted.push(card.element);
   }
   const keep = new Set(wanted);
   for (const card of [...list.children]) if (!keep.has(card)) card.remove();
@@ -208,30 +351,36 @@ function draw() {
     if (list.children[index] !== card) list.insertBefore(card, list.children[index] ?? null);
   });
   $("#empty").hidden = wanted.length > 0;
-  $("#empty").textContent = $("#search").value.trim() ? "Nothing here matches your search." : "Nothing here.";
+  $("#empty").textContent = words ? "Nothing here matches your search." : "Nothing here.";
 
-  // Moving a card in the page takes the cursor out of its text box.
-  if (box?.isConnected && document.activeElement !== box) {
-    box.focus({ preventScroll: true });
-    box.setSelectionRange(...selection);
+  // Moving a card in the page takes the cursor out of it.
+  if (focus?.isConnected && document.activeElement !== focus) {
+    focus.focus({ preventScroll: true });
+    if (selection) focus.setSelectionRange(...selection);
   }
   if (anchor?.isConnected) scrollBy(0, anchor.getBoundingClientRect().top - anchorTop);
 }
 
 // ---------- One card ----------
 
-// Shows a picture in a card. show(item) is called on every refresh, seen() tells which state of the piece is visible.
+// Shows a picture in a card. show(item) is called on every refresh, seen() tells which state of the file is visible.
 function makePicture(stage, setDetail) {
   let source; // undefined until the first update
+  let drawn; // What the stage really shows
   let shownState = null;
-  const show = item => {
+  let item = null;
+  const show = newItem => {
+    item = newItem;
     const newSource = item.preview;
-    // Only another file of the piece changed, for example the .aseprite
-    if (newSource === source && shownState) shownState = item.state;
-    if (newSource === source) return;
+    if (newSource === source) {
+      // Only another file of the item changed, for example the .aseprite
+      if (drawn === source) shownState = item.state;
+      return;
+    }
     source = newSource;
     if (!source) {
       setDetail("");
+      drawn = source;
       shownState = item.state;
       stage.textContent = "No preview: needs a PNG or GIF";
       return;
@@ -242,6 +391,7 @@ function makePicture(stage, setDetail) {
     image.title = "Click to enlarge";
     image.onload = () => {
       if (newSource !== source) return;
+      drawn = source;
       shownState = item.state;
       // Whole-number zoom keeps all pixels the same size. Big images shrink.
       const room = Math.min(stage.clientWidth / image.naturalWidth || 1, STAGE / image.naturalHeight);
@@ -252,8 +402,15 @@ function makePicture(stage, setDetail) {
       setDetail(`${image.naturalWidth}x${image.naturalHeight}`);
       stage.replaceChildren(image);
     };
-    image.onerror = () => { if (newSource === source) stage.textContent = "This image can't be opened"; };
-    image.onclick = () => enlarge(item);
+    image.onerror = () => {
+      if (newSource !== source) return;
+      drawn = null;
+      shownState = null;
+      setDetail("");
+      stage.textContent = "This image can't be opened";
+    };
+    const { key } = item; // The old picture stays up while another file loads
+    image.onclick = () => enlarge(key);
     image.src = source;
   };
   return { show, seen: () => shownState };
@@ -273,9 +430,9 @@ function makeSong(stage, setDetail) {
   stage.classList.add("song");
   stage.append(button, canvas);
 
-  const song = () => ({ key: keyOf(item), source, small: item.small, state: item.state, name: item.name });
+  const song = () => ({ key: item.key, source, small: item.small, state: item.state, name: item.name });
   const start = from => play(song(), from).catch(problem => showError(`Can't play ${item.name}: ${problem.message}`));
-  const isCurrent = () => player.key === keyOf(item);
+  const isCurrent = () => player.key === item.key;
   button.onclick = () => { if (isCurrent() && player.playing) pause(); else start(); };
   canvas.onclick = event => { if (shape) start(Math.min(event.offsetX / canvas.clientWidth, 0.9999) * shape.duration); };
 
@@ -289,6 +446,13 @@ function makeSong(stage, setDetail) {
   new ResizeObserver(() => { if (item) redraw(); }).observe(canvas);
 
   const show = newItem => {
+    // Another song of the round: nothing of the one before stays
+    if (item && item.key !== newItem.key) {
+      wave = undefined;
+      shape = null;
+      canvas.width = canvas.width;
+      setDetail("");
+    }
     item = newItem;
     source = item.preview;
     if (item.wave === wave) return;
@@ -309,111 +473,298 @@ function makeSong(stage, setDetail) {
   return { show, redraw, seen: () => isCurrent() ? player.state : item.state };
 }
 
-// Returns the card and update(item), which shows the newest state of its piece or song.
-function makeCard(kind) {
+// Returns the card of one topic. update(topic, round) shows its newest state.
+function makeCard(area) {
   const card = $("#card").content.cloneNode(true).firstElementChild;
   const find = selector => card.querySelector(selector);
-  const { used } = SECTIONS[kind];
-  let item = null;
+  const box = find("textarea");
+  const saved = find(".saved");
+  const send = find(".send");
+  const strip = find(".strip");
+  const select = find("select");
+  const ratingButtons = [...card.querySelectorAll("[data-rating]")];
+  const scopeButtons = [...card.querySelectorAll("[data-scope]")];
+  let topic = null;
+  let round = null;
+  let item = null; // The file on the stage
+  let paintedRound = null;
+  let chosen = null; // The file tapped in the strip
+  let scope = "whole";
+  let target = null; // { number, name } the box belongs to
+  let boxKey = null;
+  let before = ""; // What the box held before the last key
+  let busy = false;
   let detail = "";
-  const showInfo = () => { find(".info").textContent = [detail, item.files.join(", ")].filter(Boolean).join(" · "); };
+
+  const showInfo = () => { find(".files").textContent = [detail, item.files.join(", ")].filter(Boolean).join(" · "); };
   const setDetail = text => { detail = text; showInfo(); };
-  const song = kind === "music" ? makeSong(find(".stage"), setDetail) : null;
-  const film = kind === "effects" ? makeFilm(find(".stage"), {
+  const song = area === "music" ? makeSong(find(".stage"), setDetail) : null;
+  const film = area === "effects" ? makeFilm(find(".stage"), {
     onversion: version => { find("[data-rating=approved]").textContent = `Approve ${version}`; },
     onplay: () => { if (player.playing) pause(); }, // Never a song and a film at once
     onerror: showError,
   }) : null;
   const { show, seen } = song ?? film ?? makePicture(find(".stage"), setDetail);
 
-  const box = find("textarea");
-  const saved = find(".saved");
-  let timer = null;
-  let edited = false; // The box holds text that isn't saved yet.
-  const draftKey = () => `draft/${kind}/${item.name}`;
-  const saveComment = async () => {
-    if (timer === null) return;
-    clearTimeout(timer);
-    timer = null;
-    const comment = box.value;
-    try {
-      await post("/api/comment", { area: kind, name: item.name, comment });
-      item.comment = comment;
-      edited = box.value !== comment;
-      if (!edited) localStorage.removeItem(draftKey());
-      saved.textContent = "Saved";
-      showError("");
-    } catch (problem) {
-      saved.textContent = "Not saved";
-      showError(`Comment not saved: ${problem.message}`);
-    } finally {
-      unsaved--;
-    }
-  };
-  const saveSoon = wait => {
-    edited = true;
-    if (timer === null) unsaved++;
-    clearTimeout(timer);
-    timer = setTimeout(saveComment, wait);
-    saved.textContent = "Saving…";
-  };
-  box.oninput = () => {
-    localStorage.setItem(draftKey(), JSON.stringify({ text: box.value, before: item.comment }));
-    saveSoon(500);
-  };
-  // Text that never reached the server, for example because the phone lost its connection.
-  function restoreDraft() {
-    const draft = JSON.parse(localStorage.getItem(draftKey()));
-    if (!draft) return;
-    if (draft.text === item.comment) return localStorage.removeItem(draftKey());
-    // Another device may have saved a comment meanwhile. Then both stay.
-    box.value = draft.before === item.comment ? draft.text : `${item.comment}\n${draft.text}`;
-    saveSoon(500);
+  function drawSaved() {
+    saved.textContent = drafts.has(boxKey) ? "Not saved yet" : box.value ? "Draft saved" : "\u00a0";
+    send.disabled = busy || !box.value.trim();
   }
-  box.onblur = saveComment;
 
-  for (const button of card.querySelectorAll("[data-rating]")) {
-    button.onclick = async () => {
-      saveComment();
-      try {
-        const state = seen();
-        if (!state) throw new Error("it is still loading. Look at it first.");
-        await post("/api/rate", { area: kind, folder: item.folder, name: item.name, rating: button.dataset.rating, state, version: film?.version() });
-        showError("");
-        await load();
-      } catch (problem) {
-        showError(`Not rated: ${problem.message}`);
+  box.oninput = () => {
+    const entry = drafts.get(boxKey) ?? { ...target, base: before };
+    entry.text = before = box.value;
+    keepDraft(entry);
+    drawSaved();
+  };
+  box.onblur = () => {
+    const entry = drafts.get(boxKey);
+    if (entry?.timer) sendDraft(entry);
+  };
+
+  async function say(rating) {
+    if (busy) return;
+    if (seen() !== item.token) return showError(NEWER);
+    const { number, name } = target;
+    const key = boxKey;
+    const text = box.value;
+    const data = { number, token: name ? item.token : round.token, comment: text };
+    if (name) Object.assign(data, { name, folder: item.folder });
+    if (rating) Object.assign(data, { rating, version: film?.version() });
+    const files = name ? 1 : round.applies_to.length || 1;
+    const said = `${topic.name}: ${rating ? VERDICTS[rating].toLowerCase() : "comment sent"}, ${count(files)}`;
+    const waiting = drafts.get(key);
+    if (waiting) {
+      clearTimeout(waiting.timer);
+      waiting.failed = false; // Else a refresh could save it again after it was said
+    }
+    busy = true;
+    drawButtons();
+    try {
+      const { id } = await post("/api/say", data);
+      setServerDraft(number, name, "");
+      const entry = drafts.get(key);
+      // Text typed while this ran stays
+      if (!entry || entry.text === text) {
+        forget(key);
+        if (boxKey === key && box.value === text) box.value = before = "";
+      } else {
+        // Only what was added is new
+        if (entry.text.startsWith(text)) entry.text = entry.text.slice(text.length).trimStart();
+        entry.base = "";
+        if (boxKey === key) box.value = before = entry.text;
+        keepDraft(entry);
       }
+      showError("");
+      showUndo(said, id);
+      await load();
+    } catch (problem) {
+      showError(`Not sent: ${problem.message}`);
+      const entry = drafts.get(key);
+      if (entry) sendDraft(entry);
+    } finally {
+      busy = false;
+      drawButtons();
+    }
+  }
+  for (const button of ratingButtons) button.onclick = () => say(button.dataset.rating);
+  send.onclick = () => say();
+
+  function drawButtons() {
+    for (const button of ratingButtons) button.disabled = busy;
+    drawSaved();
+  }
+
+  for (const button of scopeButtons) {
+    button.onclick = () => {
+      scope = button.dataset.scope;
+      paint();
     };
   }
 
-  function update(newItem) {
-    const first = item === null;
-    item = newItem;
-    find("h2").textContent = item.name;
-    find(".updated").hidden = !item.changed_since_rating;
+  select.onchange = () => {
+    looking.set(topic.id, Number(select.value));
+    draw();
+  };
+
+  // A button of the card that sorts by hand
+  async function sort(button, url, data) {
+    button.disabled = true;
+    try {
+      await act(url, data);
+    } catch (problem) {
+      showError(`Not done: ${problem.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  }
+  const yes = find(".hint .yes");
+  const no = find(".hint .no");
+  yes.onclick = () => {
+    const { rounds: numbers, topic: known, name } = round.hint;
+    sort(yes, "/api/join", known === null ? { numbers, name } : { numbers, topic: known });
+  };
+  no.onclick = () => sort(no, "/api/alone", { numbers: round.hint.rounds });
+
+  const more = Object.fromEntries([...card.querySelectorAll("[data-more]")].map(button => [button.dataset.more, button]));
+  more.history.onclick = () => showHistory(topic, get);
+  more.state.onclick = () => sort(more.state, "/api/state", { number: round.id, state: round.state === "open" ? "aside" : "open" });
+  more.rename.onclick = () => showRename(topic, act);
+  more.main.onclick = () => sort(more.main, "/api/main", { number: round.id, name: item.name });
+  more.belongs.onclick = () => showBelongs(round, SECTIONS[area].topics.filter(other => other.id !== topic.id), act);
+  more.split.onclick = () => showSplit(round, act);
+  if (area !== "art") more.main.textContent = "Use this file as the main one";
+
+  function drawStrip() {
+    strip.hidden = round.pieces.length < 2;
+    const pieces = strip.hidden ? [] : round.pieces;
+    const keys = pieces.map(piece => piece.key).join("\n");
+    // The buttons are only made again when the files change, so the small previews don't reload.
+    if (strip.dataset.keys !== keys) {
+      strip.dataset.keys = keys;
+      strip.replaceChildren(...pieces.map(() => document.createElement("button")));
+    }
+    pieces.forEach((piece, index) => {
+      const button = strip.children[index];
+      const picture = area === "art" && Boolean(piece.preview);
+      if (picture) {
+        let image = button.querySelector("img");
+        if (!image) {
+          image = document.createElement("img");
+          image.loading = "lazy";
+          image.alt = "";
+          image.onload = () => image.classList.toggle("crisp", Math.max(image.naturalWidth, image.naturalHeight) < image.clientWidth);
+          button.replaceChildren(image);
+        }
+        if (image.getAttribute("src") !== piece.preview) image.src = piece.preview;
+      } else {
+        button.textContent = piece.name;
+      }
+      const marks = [
+        piece.needs && "needs a verdict",
+        piece.own && `own verdict: ${VERDICTS[piece.rating]}`,
+        used(piece) && "in the game",
+      ].filter(Boolean);
+      button.title = [piece.name, ...marks].join(", ");
+      button.setAttribute("aria-label", button.title);
+      button.classList.toggle("picture", picture);
+      button.classList.toggle("needs", piece.needs);
+      button.classList.toggle("used", used(piece));
+      if (piece.own) button.dataset.own = piece.rating;
+      else delete button.dataset.own;
+      button.setAttribute("aria-pressed", piece === item);
+      button.onclick = () => {
+        chosen = piece;
+        paint();
+      };
+    });
+  }
+
+  function drawTitle() {
+    find("h2").textContent = topic.name;
+    const several = topic.rounds.length > 1;
+    find(".number").hidden = several || round.number <= 1;
+    find(".number").textContent = `Round ${round.number}`;
+    select.hidden = !several;
+    const names = topic.rounds.map(other => `${other.id} ${roundName(other)}`).join("\n");
+    // Making the choices again would close an open list
+    if (select.dataset.names !== names) {
+      select.dataset.names = names;
+      select.replaceChildren(...topic.rounds.map(other => new Option(roundName(other), other.id)));
+    }
+    select.value = round.id;
+  }
+
+  function drawHint() {
+    const { hint } = round;
+    find(".hint").hidden = !hint;
+    if (!hint) return;
+    find(".hint span").textContent = hint.topic === null ? `These ${hint.rounds.length} may belong together.` : `Is this a new round of ${hint.name}?`;
+    yes.textContent = hint.topic === null ? `Join as ${hint.name}` : "Yes";
+  }
+
+  function drawLast() {
+    const last = scope === "file" && item.last || round.last;
+    find(".last").hidden = !last;
+    if (!last) return;
+    const when = round.status === "review" ? "You said last time" : last.at ? `You said on ${day(last.at)}` : "You said before the tracker";
+    const verdict = last.rating ? ` ${[VERDICTS[last.rating], last.version].filter(Boolean).join(" ")}` : "";
+    find(".last .info").textContent = `${when}:${verdict}`;
+    find(".last p").textContent = last.comment ?? "";
+  }
+
+  function paint() {
+    if (round.id !== paintedRound) {
+      paintedRound = round.id;
+      chosen = null;
+      scope = "whole";
+    }
+    // The same file stays, also after it moved to another folder
+    item = round.pieces.find(piece => piece.key === chosen?.key)
+      ?? round.pieces.find(piece => piece.name === chosen?.name)
+      ?? round.pieces.find(piece => piece.name === round.main);
+    chosen = item;
+    if (round.pieces.length < 2) scope = "whole";
+    const name = scope === "file" ? item.name : "";
+
+    show({ ...item, state: item.token });
+    showInfo();
+    drawStrip();
+    drawTitle();
     find(".moving").hidden = !item.moving;
     find(".moving").textContent = item.moving ?? "";
-    show(item);
-    showInfo();
-    // Never replace text the user is writing or that failed to save.
-    if (!edited && box.value !== item.comment) box.value = item.comment;
-    if (first) restoreDraft();
-    else if (edited && timer === null && saved.textContent === "Not saved") saveSoon(0);
-    for (const button of card.querySelectorAll("[data-rating]")) {
-      button.setAttribute("aria-pressed", button.dataset.rating === item.rating);
+    find(".updated").hidden = !item.changed_since_rating;
+    drawHint();
+    drawLast();
+
+    const onlyUsed = name ? used(item) : round.pieces.every(used);
+    find(".scope").hidden = round.pieces.length < 2;
+    for (const button of scopeButtons) button.setAttribute("aria-pressed", button.dataset.scope === scope);
+    const applies = find(".applies");
+    applies.hidden = Boolean(name) || !round.applies_to.length;
+    applies.textContent = `Applies to ${count(round.applies_to.length)}`
+      + (round.own ? `, ${round.own} ${round.own === 1 ? "has its" : "have their"} own verdict` : "");
+
+    target = { number: round.id, name };
+    const key = draftKey(round.id, name);
+    const entry = drafts.get(key);
+    // Never replace text the user is writing or that isn't saved yet.
+    if (key !== boxKey || !entry && document.activeElement !== box) {
+      boxKey = key;
+      box.value = before = entry ? entry.text : serverDraft(round.id, name);
     }
-    find(".ratings").hidden = item.folder === used;
-    find(".in-game").hidden = item.folder !== used;
+
+    const rating = name ? item.rating : round.rating;
+    for (const button of ratingButtons) button.setAttribute("aria-pressed", button.dataset.rating === rating);
+    find(".ratings").hidden = onlyUsed;
+    find(".in-game").hidden = !onlyUsed;
+    more.state.textContent = round.state === "open" ? "Put aside" : "Bring back";
+    more.main.hidden = round.pieces.length < 2 || item.name === round.main;
+    more.split.hidden = new Set(round.pieces.map(piece => piece.name)).size < 2;
+    drawButtons();
     song?.redraw();
   }
-  return { element: card, update, redraw: song?.redraw };
+
+  function update(newTopic, picked) {
+    topic = newTopic;
+    const same = id => topic.rounds.find(other => other.id === id);
+    // While something is typed here, the card doesn't jump to another round.
+    const held = round && (document.activeElement === box || drafts.has(boxKey)) ? same(round.id) : undefined;
+    round = same(looking.get(topic.id)) ?? held ?? picked ?? same(round?.id) ?? topic.rounds[0];
+    paint();
+  }
+  return {
+    element: card, update, drawSaved, redraw: song?.redraw,
+    round: () => round,
+    release: () => { round = null; },
+    plays: key => area === "music" && item?.key === key,
+  };
 }
 
 // ---------- The enlarged picture ----------
 
 const large = $("#large");
-// The enlarged piece, its place in the tab, and the image it should show.
+// The enlarged file, its place in the tab, and the image it should show.
 let largeKey = null;
 let largeIndex = 0;
 let largeSource = null;
@@ -422,13 +773,18 @@ const zoom = makeZoom($("#picture"), value => {
   $("#zoom-level").textContent = value === null ? "" : value >= 1 ? `${value}x` : `${Math.round(value * 100)}%`;
 });
 
-// The images to switch between. The open one stays, even if it left the tab.
+// The images to switch between: those of the rounds on screen. The open one stays, even if it left the tab.
 function largePieces() {
-  return SECTIONS.art.items.filter(piece => piece.preview && (visible(piece) || keyOf(piece) === largeKey));
+  return SECTIONS.art.topics.flatMap(topic => {
+    const open = topic.rounds.find(round => round.pieces.some(item => item.key === largeKey));
+    const card = cards.get(topic.id);
+    const round = open ?? (card?.element.isConnected ? card.round() : null);
+    return round ? round.pieces.filter(item => item.preview).map(item => ({ topic, item })) : [];
+  });
 }
 
-function enlarge(piece) {
-  largeKey = keyOf(piece);
+function enlarge(key) {
+  largeKey = key;
   large.showModal();
   drawLarge();
 }
@@ -436,27 +792,27 @@ function enlarge(piece) {
 function step(direction) {
   const choices = largePieces();
   if (!choices.length) return;
-  const index = choices.findIndex(piece => keyOf(piece) === largeKey);
+  const index = choices.findIndex(({ item }) => item.key === largeKey);
   const from = index < 0 ? largeIndex : index;
-  largeKey = keyOf(choices[(from + direction + choices.length) % choices.length]);
+  largeKey = choices[(from + direction + choices.length) % choices.length].item.key;
   drawLarge();
 }
 
 function drawLarge() {
   const choices = largePieces();
-  const index = choices.findIndex(piece => keyOf(piece) === largeKey);
+  const index = choices.findIndex(({ item }) => item.key === largeKey);
   if (index < 0) return; // Its file is gone: leave the last picture up.
   largeIndex = index;
-  const piece = choices[index];
-  $("#caption").textContent = `${piece.name} · ${index + 1} / ${choices.length}`;
+  const { topic, item } = choices[index];
+  $("#caption").textContent = `${topic.name} · ${item.name} · ${index + 1} / ${choices.length}`;
   for (const button of large.querySelectorAll(".side")) button.hidden = choices.length < 2;
 
-  const source = piece.preview;
+  const source = item.preview;
   if (source === largeSource) return;
   largeSource = source;
   const key = largeKey;
   const image = new Image();
-  image.alt = piece.name;
+  image.alt = item.name;
   image.onload = () => {
     if (source !== largeSource) return;
     zoom.show(image, key === shownKey);
@@ -492,7 +848,7 @@ function drawBar() {
 let ticking = false;
 function tick() {
   drawBar();
-  cards.get(player.key)?.redraw();
+  for (const card of cards.values()) if (card.plays(player.key)) card.redraw();
   ticking = player.playing;
   if (ticking) requestAnimationFrame(tick);
 }
@@ -524,15 +880,15 @@ addEventListener("keydown", event => {
       "+": ZOOMS.in, "=": ZOOMS.in, "-": ZOOMS.out, 0: zoom.fit, 1: zoom.one,
     }[event.key];
     if (action) { event.preventDefault(); action(); }
-  } else if (event.key === " " && player.key && !event.target.closest("button, input, textarea")) {
+  } else if (event.key === " " && player.key && !event.target.closest("button, input, textarea, select, summary, dialog")) {
     event.preventDefault();
     togglePlay();
   }
 });
 
 $("#search").oninput = draw;
-// Warn before closing the page while a comment is still being saved.
-addEventListener("beforeunload", event => { if (unsaved) event.preventDefault(); });
+// Warn before closing the page while typed text isn't on the server yet.
+addEventListener("beforeunload", event => { if (drafts.size && !leaving) event.preventDefault(); });
 // Browsers slow down timers of hidden tabs, so catch up when the user returns.
 addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 drawTabs();

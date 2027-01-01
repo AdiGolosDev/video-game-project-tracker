@@ -8,9 +8,10 @@
 [hidden] { display: none !important; }
 /* The script keeps the scroll position itself, so the browser must not. */
 body { overflow-anchor: none; margin: 0; background: var(--page); color: var(--text); font: 15px/1.4 system-ui, sans-serif; }
-button, input[type=search], textarea { border: 1px solid var(--line); border-radius: 8px; color: inherit; font: inherit; }
+button, input:not([type=range], [type=checkbox]), textarea, select { border: 1px solid var(--line); border-radius: 8px; color: inherit; font: inherit; }
 button { padding: 7px 12px; background: var(--raised); cursor: pointer; }
 button:hover:enabled { border-color: #8a86a0; }
+button:disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 input[type=range], input[type=checkbox] { accent-color: var(--accent); }
 
@@ -28,7 +29,13 @@ h1 { margin: 0 12px 0 0; font-size: 20px; }
 #tabs button:hover { color: var(--text); }
 #tabs [aria-pressed=true] { background: var(--raised); color: var(--text); }
 .count { margin-left: 6px; font-size: 12px; opacity: .75; font-variant-numeric: tabular-nums; }
-#error { margin-top: 12px; padding: 10px 14px; border-radius: 8px; background: #6d2430; }
+#bottom { position: fixed; inset: auto 0 0; z-index: 2; display: flex; flex-direction: column; pointer-events: none; }
+#bottom > * { pointer-events: auto; }
+#error, #undo { align-self: center; max-width: calc(100% - 24px); margin: 0 12px 8px; padding: 10px 14px; border-radius: 8px; overflow-wrap: anywhere; }
+#error { background: #6d2430; cursor: pointer; }
+#undo { display: flex; align-items: center; gap: 14px; border: 1px solid var(--line); background: var(--raised); }
+#undo span { min-width: 0; }
+#undo button { flex: none; }
 #status { margin-top: 8px; }
 #status.warning { color: var(--warn); }
 #login { display: grid; gap: 12px; width: min(320px, 90vw); margin: 20vh auto; }
@@ -41,6 +48,29 @@ main { padding: 24px 24px 110px; }
 .card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
 .card.playing { border-color: var(--accent); }
 h2 { margin: 4px 0 0; font-size: 16px; overflow-wrap: anywhere; }
+.title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.title h2 { min-width: 0; }
+select { max-width: 100%; padding: 4px 8px; background: var(--page); font-size: 13px; }
+.strip { display: flex; gap: 8px; overflow-x: auto; padding: 4px; }
+.strip button { position: relative; flex: 0 0 auto; max-width: 200px; min-height: 40px; overflow: hidden; border-width: 3px; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.strip button.picture { width: 58px; height: 58px; padding: 2px; background: var(--checks); }
+.strip img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.strip [aria-pressed=true] { outline: 3px solid var(--accent); outline-offset: 1px; }
+.strip [data-own=approved] { border-color: #2c7a4b; }
+.strip [data-own=keep-working] { border-color: #94680f; }
+.strip [data-own=discard] { border-color: #96323f; }
+.strip .needs::after { content: ""; position: absolute; top: 2px; right: 2px; width: 10px; height: 10px; border: 1px solid #000; border-radius: 50%; background: var(--warn); }
+.strip .used::before { content: "game"; position: absolute; bottom: 0; left: 0; padding: 0 3px; border-radius: 0 4px 0 0; background: var(--page); color: var(--text); font-size: 10px; line-height: 1.3; }
+.strip button.used:not(.picture) { padding-bottom: 14px; }
+.hint { display: grid; gap: 8px; padding: 10px; border: 1px dashed var(--accent); border-radius: 8px; overflow-wrap: anywhere; }
+.last p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.scope { display: grid; gap: 4px; }
+.switch { display: grid; grid-template-columns: 1fr 1fr; }
+.switch button { border-radius: 8px 0 0 8px; }
+.switch button + button { border-radius: 0 8px 8px 0; border-left: 0; }
+.switch [aria-pressed=true] { background: var(--accent); color: #10222c; font-weight: 600; }
+summary { color: var(--dim); cursor: pointer; }
+details .row { margin-top: 8px; }
 .info { color: var(--dim); font-size: 13px; overflow-wrap: anywhere; }
 .updated { color: var(--warn); font-size: 13px; }
 textarea { width: 100%; min-height: 76px; padding: 8px 10px; resize: vertical; background: var(--page); }
@@ -66,7 +96,7 @@ textarea { width: 100%; min-height: 76px; padding: 8px 10px; resize: vertical; b
 .round { width: 46px; height: 46px; padding: 0; border-radius: 50%; background: var(--accent); color: #10222c; font-size: 17px; line-height: 1; }
 .wave { width: 100%; height: 84px; cursor: pointer; }
 
-#bar { position: fixed; inset: auto 0 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 24px; border-top: 1px solid var(--line); background: var(--card); }
+#bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 24px; border-top: 1px solid var(--line); background: var(--card); }
 #bar label { display: flex; align-items: center; gap: 6px; }
 #bar-time { color: var(--dim); font-variant-numeric: tabular-nums; }
 #bar-seek { flex: 1 1 160px; }
@@ -82,3 +112,53 @@ textarea { width: 100%; min-height: 76px; padding: 8px 10px; resize: vertical; b
 .side { position: absolute; top: calc(50% - 68px); width: 48px; height: 80px; font-size: 24px; }
 #previous { left: 10px; }
 #next { right: 10px; }
+
+#sheet { width: min(560px, calc(100vw - 24px)); max-height: 85vh; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: inherit; overflow-wrap: anywhere; }
+#sheet::backdrop { background: rgb(0 0 0 / .6); }
+#sheet .head { display: flex; justify-content: space-between; align-items: start; gap: 12px; margin-bottom: 12px; }
+#sheet h2 { min-width: 0; margin: 0; }
+#sheet h3 { margin: 16px 0 6px; font-size: 14px; }
+#sheet .problem { margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; background: #6d2430; }
+#sheet input:not([type=checkbox]) { width: 100%; padding: 8px 12px; background: var(--page); }
+#sheet form, #sheet .body:has(.choices) { display: grid; gap: 12px; }
+.choices { display: grid; gap: 6px; }
+.choices button { text-align: left; }
+.choices label { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.choices img { width: 44px; height: 44px; object-fit: contain; background: var(--checks); }
+.line { margin-bottom: 8px; }
+.line p { margin: 2px 0 0; white-space: pre-wrap; }
+
+@media (max-width: 700px) {
+  /* Without boxes of their own, the section buttons can stay at the top while the rest scrolls away. */
+  header, header > .row:first-child { display: contents; }
+  h1 { margin: 12px 12px 0; }
+  #sections { position: sticky; top: 0; z-index: 2; padding: 8px 12px; background: var(--page); }
+  #sections button { flex: 1; padding-inline: 8px; }
+  #search { display: block; width: calc(100% - 24px); margin: 0 12px; }
+  #tabs { flex-wrap: nowrap; overflow-x: auto; margin: 8px 0 0; padding: 4px 12px; }
+  #tabs button { flex: 0 0 auto; }
+  #status { margin: 4px 12px 0; }
+  main { padding: 12px 12px 140px; }
+  #list, #list.music, #list.effects { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  button, select, summary, input:not([type=range], [type=checkbox]) { min-height: 44px; }
+  summary { line-height: 44px; }
+  input:not([type=range], [type=checkbox]), #sheet input:not([type=checkbox]), #login input, textarea, select { font-size: 16px; }
+  .strip button { min-width: 44px; }
+
+  /* Two rows: what plays and how, then the place and the volume */
+  #bar { gap: 0 10px; padding: 4px 12px; }
+  #bar::after { content: ""; order: 1; width: 100%; }
+  #bar label { gap: 4px; min-height: 44px; }
+  #bar .round { width: 44px; height: 44px; }
+  #bar-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #bar-seek { order: 2; flex: 1 1 0; min-width: 0; min-height: 44px; }
+  #bar label:last-of-type { order: 2; }
+  #bar-volume { width: 80px; }
+
+  #sheet { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; }
+  #large { height: 100dvh; }
+  #picture { inset: 0 0 100px; }
+  #tools { flex-wrap: wrap; justify-content: center; gap: 4px 8px; height: 100px; padding: 4px 12px; }
+  #caption { flex: 0 0 100%; text-align: center; }
+  #tools button { min-width: 44px; }
+}

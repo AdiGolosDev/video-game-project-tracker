@@ -1,7 +1,7 @@
 """Finds art, songs and sound effects in a project folder. Used on both computers, so both follow the same rules.
 
 An art "piece" is all files with the same name in one folder, for example
-enemies/hydra.aseprite + enemies/hydra.png. They are always moved together.
+enemies/dragon.aseprite + enemies/dragon.png. They are always moved together.
 A song is one file in music/exports or music/in-game. Songs are never moved.
 A sound effect is one folder in music/sfx/review: the same short film once per version of the sound
 (A.mp4, B.mp4, ...), and about.json with a few words about each version.

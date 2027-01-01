@@ -18,7 +18,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import library
-from store import SESSION_DAYS, Refused
+from review import Refused
+from store import SESSION_DAYS
 
 WEB = Path(__file__).resolve().parent / "web"
 # What the pages consist of: address -> (file, type)
@@ -33,6 +34,19 @@ PAGE = {
     "/zoom.js": ("zoom.js", "text/javascript"),
     "/player.js": ("player.js", "text/javascript"),
     "/film.js": ("film.js", "text/javascript"),
+    "/dialogs.js": ("dialogs.js", "text/javascript"),
+}
+# What the page can do: address -> (method of Review, needed values, optional values)
+ACTIONS = {
+    "/api/say": ("say", ("number", "token"), ("rating", "comment", "name", "folder", "version")),
+    "/api/undo": ("undo", ("number",), ()),
+    "/api/draft": ("save_draft", ("number", "name", "text"), ()),
+    "/api/state": ("set_state", ("number", "state"), ()),
+    "/api/rename": ("rename", ("topic", "name"), ()),
+    "/api/main": ("set_main", ("number", "name"), ()),
+    "/api/alone": ("leave_alone", ("numbers",), ()),
+    "/api/join": ("join", ("numbers",), ("topic", "name")),
+    "/api/split": ("split", ("number", "names", "name"), ()),
 }
 PAGE_POLICY = "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 # A picture can contain code (SVG). Opened on its own it must not be able to do anything.
@@ -52,6 +66,15 @@ def is_own_address(address):
         except OSError:
             return False
         return True
+
+
+def encode(body):
+    """As JSON, without what only the server needs (the key "_")."""
+    def visible(value):
+        if isinstance(value, dict):
+            return {key: visible(part) for key, part in value.items() if key != "_"}
+        return [visible(part) for part in value] if isinstance(value, list) else value
+    return json.dumps(visible(body), ensure_ascii=False).encode()
 
 
 class TrackerServer(ThreadingHTTPServer):
@@ -144,9 +167,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_page(*PAGE[path])
         elif path == "/api/all":
             store = self.server.store
-            body = {"project": self.server.settings["project"], "lists": store.lists(),
+            body = {"project": self.server.settings["project"], "lists": store.review.lists(), "drafts": store.review.drafts(),
                     "low_space": self.server.low_space(), **store.status()}
-            self.reply_cached(json.dumps(body, ensure_ascii=False).encode(), "application/json")
+            self.reply_cached(encode(body), "application/json")
+        elif path == "/api/history":
+            self.reply_json(200, self.server.store.review.history(parse_qs(address.query).get("topic", [""])[0]))
         elif path.startswith("/file/"):
             self.send_shown(path.removeprefix("/file/"), parse_qs(address.query).get("v", [None])[0])
         elif re.fullmatch(r"/small/[0-9a-f]{20}\.(ogg|json)", path):
@@ -178,18 +203,15 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/login":
                 self.log_in(data["password"])
                 return
-            if self.path == "/api/comment":
-                action, values = store.comment, (data["area"], data["name"], data["comment"])
-            elif self.path == "/api/rate":
-                action, values = store.rate, (data["area"], data["folder"], data["name"], data["rating"], data["state"], data.get("version"))
-            else:
+            if self.path not in ACTIONS:
                 self.reply_json(404, {"error": "Not found"})
                 return
+            name, needed, optional = ACTIONS[self.path]
+            values = {key: data[key] for key in needed} | {key: data[key] for key in optional if key in data}
         except (ValueError, KeyError, TypeError):
             self.reply_json(400, {"error": "This request is incomplete."})
             return
-        action(*values)
-        self.reply_json(200, {})
+        self.reply_json(200, {"id": getattr(store.review, name)(**values)})
 
     def log_in(self, password):
         address = self.client_address[0]

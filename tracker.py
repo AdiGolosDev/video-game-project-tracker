@@ -5,6 +5,7 @@
     tracker.py set-password     choose the password (also logs out every device)
     tracker.py backup           copy the database, keeps the last 30 days
     tracker.py restore FILE     put a backup back; the state before is kept
+    tracker.py tidy FILE        sort existing files into topics and rounds; --trial only shows it
     tracker.py sync-...         used by sync.py on the computer with the game
 """
 
@@ -15,15 +16,16 @@ import json
 import os
 import re
 import sys
+import time
 import tomllib
 from datetime import datetime
 from pathlib import Path
 
 import history
-import library
 import receive
 from server import TrackerServer
-from store import Refused, Store
+from review import Refused
+from store import Store
 
 SETTINGS = Path("~/.config/game-tracker/settings.toml")
 DEFAULTS = {"project": "My game", "data": "~/game-tracker-data", "listen": "0.0.0.0", "port": 8765, "low_space_gb": 20,
@@ -39,18 +41,21 @@ def load_settings(file):
 
 def status_text(store, project):
     """A readable copy for the computer with the game, so agents can work without a connection."""
-    lists = store.lists()
+    lists = store.review.lists()
     lines = [f"# {project}: what the user said", "",
              f"Written by the tracker on {datetime.now():%Y-%m-%d %H:%M}. Don't edit: every sync replaces this file.",
              "All ratings and comments are in the feedback.json files.", ""]
-    for area, items in lists.items():
-        ratable = [item for item in items if item["folder"] not in (library.IN_USE, library.IN_GAME)]
-        waiting = [item["name"] for item in ratable
-                   if item["folder"] != library.POTENTIAL and (item["rating"] is None or item["changed_since_rating"])]
-        lines += [f"## {area.capitalize()}: {len(waiting)} waiting for review", *(f"- {name}" for name in waiting), ""]
-        stuck = [item for item in ratable if item.get("moving")]
+    for area, topics in lists.items():
+        waiting, stuck = [], []
+        for topic in topics:
+            for part in topic["rounds"]:
+                if part["status"] == "review":
+                    names = [item["name"] for item in part["pieces"] if item["needs"]]
+                    waiting.append(f"- {topic['name']}, round {part['number']}: {', '.join(names)}")
+                stuck += [f"- {item['name']}: {item['moving']}" for item in part["pieces"] if item.get("moving")]
+        lines += [f"## {area.capitalize()}: {len(waiting)} waiting for review", *waiting, ""]
         if stuck:
-            lines += ["Not moved yet:", *(f"- {item['name']}: {item['moving']}" for item in stuck), ""]
+            lines += ["Not moved yet:", *stuck, ""]
     lines.append("## Newest ratings")
     with store.open() as db:
         rows = db.execute("SELECT * FROM feedback WHERE rated_at IS NOT NULL ORDER BY rated_at DESC LIMIT 30").fetchall()
@@ -107,6 +112,9 @@ def main():
         commands.add_parser(name)
     commands.add_parser("sync-begin").add_argument("--trial", action="store_true")
     commands.add_parser("restore").add_argument("file", type=Path)
+    tidy = commands.add_parser("tidy")
+    tidy.add_argument("file", type=Path)
+    tidy.add_argument("--trial", action="store_true")
     options = parser.parse_args()
     os.umask(0o077)
     settings = load_settings(options.settings)
@@ -121,6 +129,11 @@ def main():
                 print(f"Saved {store.backup()}")
             case "restore":
                 print(f"Restored. The state before is in {store.restore(options.file)}")
+            case "tidy":
+                plan = json.loads(options.file.read_text(encoding="utf-8"))
+                if not options.trial:
+                    print(f"Saved {store.backup('before-tidy-' + time.strftime('%Y-%m-%d-%H%M%S'))}")
+                print("\n".join(store.review.tidy(plan, options.trial)))
             case "sync-begin":
                 print(json.dumps(sync_begin(store, settings, options)))
             case "sync-import":

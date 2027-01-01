@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Project tracker</title>
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -15,7 +15,6 @@
   </div>
   <div id="tabs" class="row"></div>
   <div id="status" class="info"></div>
-  <div id="error" role="alert" hidden></div>
 </header>
 
 <main>
@@ -23,6 +22,9 @@
   <p id="empty" hidden></p>
 </main>
 
+<div id="bottom">
+<div id="error" role="alert" title="Click to hide" hidden></div>
+<div id="undo" role="status" hidden></div>
 <footer id="bar" hidden>
   <button id="bar-play" class="round" aria-label="Play or pause" title="Play or pause (space bar)"></button>
   <strong id="bar-name"></strong>
@@ -32,6 +34,16 @@
   <label title="The big original file: best for judging how a loop repeats"><input id="bar-original" type="checkbox"> Original</label>
   <label>Volume <input id="bar-volume" type="range" min="0" max="1" step="0.01"></label>
 </footer>
+</div>
+
+<dialog id="sheet">
+  <div class="head">
+    <h2></h2>
+    <button>Close</button>
+  </div>
+  <div class="problem" role="alert" hidden></div>
+  <div class="body"></div>
+</dialog>
 
 <dialog id="large" aria-label="Enlarged art">
   <div id="picture"></div>
@@ -51,10 +63,33 @@
 <template id="card">
   <article class="card">
     <div class="stage"></div>
-    <h2></h2>
-    <div class="info"></div>
-    <div class="updated" hidden>Changed since you rated it</div>
+    <div class="strip" aria-label="Files of this round" hidden></div>
+    <div class="title">
+      <h2></h2>
+      <span class="info number" hidden></span>
+      <select aria-label="Round" hidden></select>
+    </div>
+    <div class="info files"></div>
     <div class="info moving" hidden></div>
+    <div class="updated" hidden>Changed since you rated it</div>
+    <div class="hint" hidden>
+      <span></span>
+      <div class="row">
+        <button class="yes"></button>
+        <button class="no">No</button>
+      </div>
+    </div>
+    <div class="last" hidden>
+      <div class="info"></div>
+      <p></p>
+    </div>
+    <div class="scope" hidden>
+      <div class="switch">
+        <button data-scope="whole">Whole round</button>
+        <button data-scope="file">Only this file</button>
+      </div>
+      <div class="info applies"></div>
+    </div>
     <textarea placeholder="Your comments" aria-label="Your comments"></textarea>
     <div class="info saved" role="status">&nbsp;</div>
     <div class="ratings">
@@ -63,6 +98,18 @@
       <button data-rating="discard">Discard</button>
     </div>
     <div class="info in-game" hidden>The game uses this, so it can only get comments.</div>
+    <button class="send" disabled>Send comment</button>
+    <details>
+      <summary>More</summary>
+      <div class="row">
+        <button data-more="history">History</button>
+        <button data-more="state">Put aside</button>
+        <button data-more="rename">Rename</button>
+        <button data-more="main">Use this picture as the main one</button>
+        <button data-more="belongs">Belongs to another topic…</button>
+        <button data-more="split">Take files out…</button>
+      </div>
+    </details>
   </article>
 </template>
 

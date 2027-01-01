@@ -22,10 +22,14 @@ CODE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CODE))
 
 import connection  # noqa: E402
+import history  # noqa: E402
 import library  # noqa: E402
 import receive  # noqa: E402
+import server  # noqa: E402
 from server import TrackerServer  # noqa: E402
-from store import Refused, Store  # noqa: E402
+from review import Refused, split_name  # noqa: E402
+from store import Store  # noqa: E402
+import sync  # noqa: E402
 
 PASSWORD = "made-up password"
 OLD = 1_700_000_000  # When the made-up files were made
@@ -103,12 +107,32 @@ skip = ["art/tools/tmp"]
         self.assertEqual(result.returncode == 0, works, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
+    def part(self, area, name):
+        """The round that has this file."""
+        return next((part for topic in self.store.review.lists()[area] for part in topic["rounds"]
+                     if any(item["name"] == name for item in part["pieces"])), None)
+
     def item(self, area, name):
-        return next((item for item in self.store.lists()[area] if item["name"] == name), None)
+        part = self.part(area, name)
+        return part and next(item for item in part["pieces"] if item["name"] == name)
 
     def rate(self, area, name, rating, **more):
+        part = self.part(area, name)
+        return self.store.review.say(part["id"], rating=rating, **{"token": part["token"], **more})
+
+    def rate_file(self, area, name, rating, **more):
         item = self.item(area, name)
-        self.store.rate(area, item["folder"], name, rating, **{"state": item["state"], **more})
+        return self.store.review.say(self.part(area, name)["id"], item["token"], rating, name=name, folder=item["folder"], **more)
+
+    def comment(self, area, name, text):
+        part = self.part(area, name)
+        return self.store.review.say(part["id"], part["token"], comment=text)
+
+    def draft(self, area, name, file=""):
+        return self.store.review.drafts().get(self.part(area, name)["id"], {}).get(file)
+
+    def topic(self, area, name):
+        return next((topic for topic in self.store.review.lists()[area] if topic["name"] == name), None)
 
     def game_files(self):
         return {path.relative_to(self.game).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
@@ -137,7 +161,7 @@ class SyncTest(TrackerTest):
         after = self.game_files()
         after.pop("viewer/tracker-status.md")
         self.assertEqual(before, after)
-        self.assertEqual(self.item("art", "cat")["comment"], "süß")
+        self.assertEqual(self.part("art", "cat")["last"]["comment"], "süß")
         copied = {path.relative_to(self.data / "files").as_posix() for path in (self.data / "files").rglob("*") if path.is_file()}
         self.assertIn(".omp/RULES.md", copied)
         self.assertIn("music/NOTES.md", copied)
@@ -180,11 +204,11 @@ class SyncTest(TrackerTest):
 
     def test_rating_something_that_was_just_replaced_is_refused(self):
         self.sync()
-        state = self.item("art", "enemies/slime")["state"]
+        token = self.part("art", "enemies/slime")["token"]
         put(self.game / "art/draft/enemies/slime.png", "slime 2", OLD + 1000)
         self.sync()
         with self.assertRaises(Refused):
-            self.rate("art", "enemies/slime", "approved", state=state)
+            self.rate("art", "enemies/slime", "approved", token=token)
 
     def test_a_move_never_replaces_a_file(self):
         self.sync()
@@ -194,7 +218,7 @@ class SyncTest(TrackerTest):
         self.assertEqual((self.game / "art/draft/enemies/slime.png").read_text(), "slime 1")
         self.assertEqual((self.game / "art/finished-potential/enemies/slime.png").read_text(), "another slime")
         self.assertIn("already has slime.png", next(
-            item["moving"] for item in self.store.lists()["art"] if item["name"] == "enemies/slime" and "moving" in item))
+            item["moving"] for item in self.part("art", "enemies/slime")["pieces"] if "moving" in item))
         (self.game / "art/finished-potential/enemies/slime.png").rename(self.game / "art/finished-potential/other.png")
         self.sync()
         self.assertEqual((self.game / "art/finished-potential/enemies/slime.png").read_text(), "slime 1")
@@ -296,14 +320,13 @@ class SyncTest(TrackerTest):
         self.sync()
         status = self.game / "viewer/tracker-status.md"
         art = status.read_text().split("## Art:")[1].split("\n## ")[0]
-        self.assertIn("- enemies/slime", art.splitlines())
-        self.store.comment("art", "enemies/slime", "Too flat.\nMore shine.")
-        self.rate("art", "enemies/slime", "keep-working")
+        self.assertIn("- Slime, round 1: enemies/slime", art.splitlines())
+        self.rate("art", "enemies/slime", "keep-working", comment="Too flat.\nMore shine.")
         self.rate("effects", "splash", "approved", version="B")
         self.sync()
         text = status.read_text()
         art = text.split("## Art:")[1].split("\n## ")[0]
-        self.assertNotIn("- enemies/slime", art.splitlines())
+        self.assertNotIn("enemies/slime", art)
         ratings = text.split("## Newest ratings")[1].splitlines()
         slime = next(line for line in ratings if " enemies/slime: " in line)
         self.assertIn("**keep-working**", slime)
@@ -380,6 +403,267 @@ esac
                     self.assertIn("HostKeyAlias=game-tracker-server", call)
 
 
+class ReviewTest(TrackerTest):
+    def put_rounds(self):
+        for name in ("idle", "hurt", "attack"):
+            put(self.game / f"art/draft/enemies/troll_v1_{name}.png", f"troll 1 {name}")
+        put_films = (self.game / "music/sfx/review/splash_v2/A.mp4", self.game / "music/sfx/review/splash_v2/B.mp4")
+        for film in put_films:
+            put(film, "film 2")
+        self.sync()
+
+    def troll(self, name):
+        return f"enemies/troll_v1_{name}"
+
+    def places(self):
+        """Where the troll's files are in the game: {name: folder}."""
+        return {path.stem.rpartition("_")[2]: path.relative_to(self.game / "art").parts[0] for path in (self.game / "art").rglob("troll_*.png")}
+
+    def test_only_v_and_a_number_is_a_round(self):
+        for name in ("items/d4_roll", "items/d20_roll", "enemies/dragon_head6", "items/overview_batch2", "items/overview_9",
+                     "cards/gold_overview_0_3", "ui/valve_view", "ui/x_v", "ui/x_version2", "a_v2/b"):
+            self.assertEqual(split_name(name), (name, None))
+        self.assertEqual(split_name("enemies/dragon_v12_idle_big"), ("enemies/dragon", 12))
+        self.assertEqual(split_name("typing_v3"), ("typing", 3))
+
+    def test_one_verdict_for_the_whole_round(self):
+        self.put_rounds()
+        self.rate_file("art", self.troll("hurt"), "discard", comment="too red")
+        part = self.part("art", self.troll("idle"))
+        self.assertEqual(part["applies_to"], [self.troll("attack"), self.troll("idle")])
+        self.assertEqual(part["status"], "review")
+        self.rate("art", self.troll("idle"), "approved", comment="great")
+        self.sync()
+        self.assertEqual(self.places(), {"idle": "finished-potential", "attack": "finished-potential", "hurt": "draft"})
+        said = self.feedback()
+        self.assertEqual((said[self.troll("idle")]["comment"], said[self.troll("hurt")]["comment"]), ("great", "too red"))
+        self.assertEqual(self.part("art", self.troll("idle"))["status"], "approved")
+        # A later verdict for the round leaves his exception alone, too
+        self.rate("art", self.troll("idle"), "keep-working")
+        self.assertEqual(self.item("art", self.troll("hurt"))["rating"], "discard")
+
+    def test_one_blocked_file_stops_all_and_is_named(self):
+        self.put_rounds()
+        put(self.game / f"art/finished-potential/{self.troll('hurt')}.png", "another troll")
+        self.sync()
+        with self.assertRaisesRegex(Refused, "troll_v1_hurt.png.*troll_v1_hurt another verdict on its own"):
+            self.rate("art", self.troll("idle"), "approved")
+        self.assertIsNone(self.item("art", self.troll("idle"))["rating"])
+        self.assertEqual(self.store.for_sync()["moves"], [])
+        part = self.part("art", self.troll("hurt"))
+        draft = next(item for item in part["pieces"] if item["name"] == self.troll("hurt") and item["folder"] == "draft")
+        self.store.review.say(part["id"], draft["token"], "keep-working", name=draft["name"], folder="draft")
+        self.rate("art", self.troll("idle"), "approved")
+        self.sync()
+        self.assertEqual((self.game / "art/draft/enemies/troll_v1_hurt.png").read_text(), "troll 1 hurt")
+        self.assertTrue((self.game / "art/finished-potential/enemies/troll_v1_idle.png").exists())
+
+    def test_a_new_round_replaces_the_open_one_before(self):
+        self.put_rounds()
+        self.rate("effects", "splash", "keep-working", version="A", comment="wetter")
+        put(self.game / "music/sfx/review/splash_v3/A.mp4", "film 3")
+        put(self.game / "art/draft/enemies/troll_v2_idle.png", "troll 2")
+        self.sync()
+        self.assertEqual([(part["number"], part["status"]) for part in self.topic("effects", "Splash")["rounds"]],
+                         [(3, "review"), (2, "replaced"), (1, "replaced")])
+        self.assertEqual([part["status"] for part in self.topic("art", "Troll")["rounds"]], ["review", "replaced"])
+        self.assertEqual(self.feedback("effects")["splash"]["rating"], "keep-working")
+
+    def test_approved_rounds_are_never_replaced(self):
+        self.put_rounds()
+        self.rate("art", self.troll("idle"), "approved")
+        put(self.game / "art/draft/enemies/troll_v2_idle.png", "troll 2")
+        self.sync()
+        self.assertEqual([part["status"] for part in self.topic("art", "Troll")["rounds"]], ["review", "approved"])
+
+    def test_late_files_join_their_round(self):
+        self.put_rounds()
+        self.rate("art", self.troll("idle"), "approved", comment="great")
+        put(self.game / "art/draft/enemies/troll_v1_flee.png", "troll 1 flee")
+        self.sync()
+        part = self.part("art", self.troll("flee"))
+        self.assertEqual((part["status"], part["applies_to"], len(part["pieces"])), ("review", [self.troll("flee")], 4))
+        self.assertEqual(part["last"]["comment"], "great")
+        self.rate("art", self.troll("flee"), "discard")
+        self.assertEqual(self.item("art", self.troll("idle"))["rating"], "approved")
+
+    def test_a_rework_under_the_same_name_keeps_the_old_comment_with_the_old_version(self):
+        self.sync()
+        self.rate("art", "enemies/slime", "keep-working", comment="rounder")
+        self.sync()
+        put(self.game / "art/draft/enemies/slime.png", "slime 2", OLD + 50)
+        self.sync()
+        part = self.part("art", "enemies/slime")
+        self.assertEqual((part["status"], part["last"]["comment"]), ("review", "rounder"))
+        self.rate("art", "enemies/slime", "approved")
+        self.assertEqual(self.topic("art", "Slime") and [
+            (line["kind"], line.get("comment"), line.get("rating")) for line in self.store.review.history(self.topic("art", "Slime")["id"])["rounds"][0]["lines"]],
+            [("said", None, "approved"), ("changed", None, None), ("said", "rounder", "keep-working")])
+        with self.store.open() as db:
+            entry = db.execute("SELECT * FROM entries WHERE comment = 'rounder'").fetchone()
+        seen = json.loads(entry["seen"])["enemies/slime"]
+        old = history.git(self.data, "show", f"{entry['snapshot']}:art/{seen['folder']}/enemies/slime.png")
+        self.assertEqual(old, "slime 1")
+        self.sync()
+        said = self.feedback()["enemies/slime"]
+        self.assertNotIn("comment", said)
+        self.assertEqual([(line["comment"], line["rating"]) for line in said["earlier"]], [("rounder", "keep-working")])
+
+    def test_a_comment_without_a_verdict(self):
+        self.sync()
+        self.rate("art", "enemies/slime", "approved", comment="nice")
+        self.sync()
+        self.assertNotIn("commented_at", self.feedback()["enemies/slime"])
+        self.comment("art", "enemies/slime", "but less green")
+        self.comment("art", "cat", "bigger")
+        self.sync()
+        said = self.feedback()
+        slime = said["enemies/slime"]
+        self.assertEqual((slime["rating"], slime["comment"], slime["earlier"][0]["comment"]), ("approved", "but less green", "nice"))
+        self.assertGreater(slime["commented_at"], slime["rated_at"])
+        self.assertEqual(said["cat"], {"comment": "bigger", "earlier": [{"comment": "süß"}]})
+        with self.assertRaises(Refused):
+            self.comment("art", "cat", "  ")
+        # If the server's database is lost, the files bring everything back
+        (self.data / "tracker.db").rename(self.data / "lost.db")
+        for rest in self.data.glob("tracker.db-*"):
+            rest.unlink()
+        texts = [(self.game / file).read_text() for file in library.FEEDBACK.values() if (self.game / file).exists()]
+        self.store = Store(self.data)
+        self.sync()
+        self.assertEqual(texts, [(self.game / file).read_text() for file in library.FEEDBACK.values() if (self.game / file).exists()])
+
+    def test_undo_brings_everything_back(self):
+        self.put_rounds()
+        self.rate("art", self.troll("idle"), "approved", comment="first")
+        self.sync()
+        before = self.feedback()
+        entry = self.rate("art", self.troll("idle"), "discard", comment="oh no")
+        self.assertIsNone(self.draft("art", self.troll("idle")))
+        self.store.review.undo(entry)
+        self.assertEqual(self.draft("art", self.troll("idle")), "oh no")
+        self.assertEqual(self.part("art", self.troll("idle"))["status"], "approved")
+        self.sync()
+        self.assertEqual(before, self.feedback())
+        with self.assertRaises(Refused):
+            self.store.review.undo(entry)
+        older = self.rate("effects", "splash_v2", "approved", version="A")
+        self.assertEqual(self.part("effects", "splash")["status"], "replaced")
+        self.store.review.undo(older)
+        self.assertEqual(self.part("effects", "splash")["status"], "replaced")  # The new round did that, not the verdict
+        newer = self.comment("effects", "splash_v2", "one")
+        self.comment("effects", "splash_v2", "two")
+        with self.assertRaises(Refused):
+            self.store.review.undo(newer)
+
+    def test_undo_during_and_after_a_sync_never_splits_a_round(self):
+        self.put_rounds()
+        put(self.game / "art/draft/enemies/troll_v1_idle.aseprite", "source")
+        self.sync()
+        for moved in range(4):  # So many files were already moved when he pressed undo
+            entry = self.rate("art", self.troll("idle"), "approved")
+            begin = self.store.for_sync()
+            results = sync.move_art(self.game, begin["moves"][:moved], False)
+            self.store.review.undo(entry)
+            self.store.finish_sync(results)
+            self.sync()
+            self.assertEqual(set(self.places().values()), {"draft"}, moved)
+            self.assertTrue((self.game / "art/draft/enemies/troll_v1_idle.aseprite").exists())
+            self.assertEqual(self.part("art", self.troll("idle"))["status"], "review")
+            self.assertNotIn("moving", self.item("art", self.troll("idle")))
+
+    def test_two_folders_with_the_same_name(self):
+        put(self.game / "art/draft/cat.png", "new cat")
+        self.sync()
+        self.assertEqual(self.item("art", "cat")["folder"], "draft")
+        self.rate_file("art", "cat", "discard")
+        places = {item["folder"]: (item["rating"], item["changed_since_rating"]) for item in self.part("art", "cat")["pieces"]}
+        self.assertEqual(places, {"draft": ("discard", False), "finished-inuse": (None, False)})
+
+    def test_hints_never_join_by_themselves(self):
+        self.sync()
+        for name in ("golem_idle", "golem_hurt", "golem_attack", "cat_hat"):
+            put(self.game / f"art/draft/enemies/{name}.png", name)
+        self.sync()
+        self.assertEqual(self.part("art", "enemies/golem_idle")["pieces"][0]["name"], "enemies/golem_idle")
+        hint = self.part("art", "enemies/golem_idle")["hint"]
+        self.assertEqual((len(hint["rounds"]), hint["topic"], hint["name"]), (3, None, "Golem"))
+        self.assertNotIn("hint", self.part("art", "enemies/cat_hat"))
+        put(self.game / "art/draft/enemies/golem_flee.png", "golem_flee")
+        self.sync()  # The next sync, within the hour
+        hint = self.part("art", "enemies/golem_idle")["hint"]
+        self.assertEqual(len(hint["rounds"]), 4)
+        self.store.review.join(hint["rounds"], name=hint["name"])
+        self.assertEqual(len(self.topic("art", "Golem")["rounds"][0]["pieces"]), 4)
+        put(self.game / "art/draft/enemies/golem_stone_idle.png", "another golem")
+        self.sync()
+        hint = self.part("art", "enemies/golem_stone_idle")["hint"]
+        self.assertEqual((hint["topic"], hint["name"]), (self.topic("art", "Golem")["id"], "Golem"))
+        self.store.review.join(hint["rounds"], hint["topic"])
+        self.assertEqual([(part["number"], part["status"]) for part in self.topic("art", "Golem")["rounds"]], [(2, "review"), (1, "replaced")])
+        put(self.game / "art/draft/enemies/golem_ice.png", "one more")
+        self.sync()
+        self.store.review.leave_alone(self.part("art", "enemies/golem_ice")["hint"]["rounds"])
+        self.assertNotIn("hint", self.part("art", "enemies/golem_ice"))
+
+    def test_split_and_put_aside(self):
+        self.put_rounds()
+        self.rate("art", self.troll("idle"), "keep-working", comment="all of them")
+        part = self.part("art", self.troll("idle"))
+        new = self.store.review.split(part["id"], [self.troll("hurt")], "")
+        self.assertEqual(self.part("art", self.troll("hurt"))["last"]["comment"], "all of them")
+        self.assertEqual(self.part("art", self.troll("idle"))["applies_to"], [self.troll("attack"), self.troll("idle")])
+        self.store.review.set_state(new, "aside")
+        self.assertEqual(self.part("art", self.troll("hurt"))["status"], "aside")
+        self.sync()
+        self.assertEqual(self.part("art", self.troll("hurt"))["status"], "aside")
+        put(self.game / f"art/draft/{self.troll('hurt')}.png", "reworked", OLD + 9)
+        self.sync()
+        self.assertEqual(self.part("art", self.troll("hurt"))["status"], "review")
+
+    def test_old_databases_move_over_and_back(self):
+        put(self.game / "art/draft/enemies/troll_v1.png")
+        put(self.game / "art/draft/enemies/troll_v2.png")
+        self.sync()
+        self.rate("art", "enemies/troll_v2", "keep-working", comment="ok")
+        self.sync()
+        before = self.store.for_sync()["feedback"]
+        with self.store.open() as db:  # As the version without rounds left it
+            for table in ("drafts", "entries", "pieces", "rounds", "topics"):
+                db.execute(f"DROP TABLE {table}")
+        self.store = Store(self.data)
+        self.assertEqual(before, self.store.for_sync()["feedback"])
+        self.assertEqual([len(topic["rounds"]) for topic in self.store.review.lists()["art"]], [1] * 4)
+        self.assertIsNone(self.item("art", "gone"))
+        self.assertIn("gone", self.feedback())
+        # The old version rated something meanwhile: nothing is lost when the new one comes back
+        with self.store.change() as db:
+            db.execute("UPDATE feedback SET rating = 'discard', rated_at = rated_at + 5, comment = NULL WHERE name = 'enemies/troll_v2'")
+        self.store = Store(self.data)
+        lines = self.store.review.history(self.topic("art", "Troll v2")["id"])["rounds"][0]["lines"]
+        self.assertEqual([line["rating"] for line in lines], ["discard", "keep-working"])
+
+    def test_tidying_up(self):
+        for name in ("old", "older", "new"):
+            put(self.game / f"art/draft/cards/{name}.png", name)
+        self.sync()
+        self.rate("art", "cards/old", "keep-working")
+        self.rate("art", "cards/new", "keep-working")
+        plan = {"art": [{"topic": "The Card", "rounds": [
+            {"files": ["cards/old", "cards/older"], "state": "replaced", "main": "cards/older"}, {"files": ["cards/new"]}]}]}
+        before, moves = self.store.for_sync()["feedback"], self.store.for_sync()["moves"]
+        self.store.review.tidy(plan, trial=True)
+        self.assertIsNone(self.topic("art", "The Card"))
+        self.store.review.tidy(plan, trial=False)
+        self.assertEqual([(part["status"], part["main"]) for part in self.topic("art", "The Card")["rounds"]],
+                         [("keep-working", "cards/new"), ("replaced", "cards/older")])
+        self.assertEqual((before, moves), (self.store.for_sync()["feedback"], self.store.for_sync()["moves"]))
+        plan["art"][0]["rounds"][1]["files"] = ["cards/old"]
+        with self.assertRaises(Refused):
+            self.store.review.tidy(plan, trial=False)
+        self.assertEqual(len(self.topic("art", "The Card")["rounds"]), 2)
+
+
 class StoreTest(TrackerTest):
     def test_used_files_and_wrong_versions_are_refused(self):
         self.sync()
@@ -393,13 +677,13 @@ class StoreTest(TrackerTest):
 
     def test_backup_can_be_restored(self):
         self.sync()
-        self.store.comment("art", "cat", "first")
+        self.comment("art", "cat", "first")
         backup = self.store.backup()
-        self.store.comment("art", "cat", "second")
+        self.comment("art", "cat", "second")
         before = self.store.restore(backup)
-        self.assertEqual(self.item("art", "cat")["comment"], "first")
+        self.assertEqual(self.part("art", "cat")["last"]["comment"], "first")
         self.store.restore(before)
-        self.assertEqual(self.item("art", "cat")["comment"], "second")
+        self.assertEqual(self.part("art", "cat")["last"]["comment"], "second")
         self.assertIsNotNone(self.store.log_in(PASSWORD))
 
 
@@ -439,7 +723,8 @@ class WebsiteTest(TrackerTest):
         for path in ("/app.js", "/api/all", picture, song["small"], song["wave"], "/nothing"):
             self.assertEqual(self.ask("GET", path)[0], 401, path)
         self.assertIn(b'id="password"', self.ask("GET", "/")[1])
-        self.assertEqual(self.ask("POST", "/api/comment", {"area": "art", "name": "cat", "comment": "x"})[0], 401)
+        for action in server.ACTIONS:
+            self.assertEqual(self.ask("POST", action, {})[0], 401, action)
         self.log_in()
         self.assertEqual(self.ask("GET", picture)[:2], (200, b"cat"))
         self.assertEqual(self.ask("GET", song["small"])[0], 200)
@@ -453,11 +738,11 @@ class WebsiteTest(TrackerTest):
 
     def test_other_websites_and_networks_are_refused(self):
         self.log_in()
-        comment = {"area": "art", "name": "cat", "comment": "evil"}
-        self.assertEqual(self.ask("POST", "/api/comment", comment, Origin="http://evil.example")[0], 403)
-        self.assertEqual(self.ask("POST", "/api/comment", comment, Content_Type="text/plain")[0], 415)
+        comment = {"number": self.part("art", "cat")["id"], "token": self.part("art", "cat")["token"], "comment": "evil"}
+        self.assertEqual(self.ask("POST", "/api/say", comment, Origin="http://evil.example")[0], 403)
+        self.assertEqual(self.ask("POST", "/api/say", comment, Content_Type="text/plain")[0], 415)
         self.assertEqual(self.ask("GET", "/", Host="evil.example")[0], 403)
-        self.assertEqual(self.item("art", "cat")["comment"], "süß")
+        self.assertEqual(self.part("art", "cat")["last"]["comment"], "süß")
         self.server.settings["allow_this_computer"] = False
         with self.assertRaises((http.client.HTTPException, ConnectionError)):
             self.ask("GET", "/")
@@ -489,7 +774,8 @@ class WebsiteTest(TrackerTest):
         self.log_in()
         tag = self.ask("GET", "/api/all")[2]["ETag"]
         self.assertEqual(self.ask("GET", "/api/all", If_None_Match=tag)[:2], (304, b""))
-        self.assertEqual(self.ask("POST", "/api/comment", {"area": "art", "name": "cat", "comment": "new"})[0], 200)
+        self.assertEqual(self.ask("POST", "/api/say", {
+            "number": self.part("art", "cat")["id"], "token": self.part("art", "cat")["token"], "comment": "new"})[0], 200)
         self.assertEqual(self.ask("GET", "/api/all", If_None_Match=tag)[0], 200)
 
     def test_low_space_is_shown(self):

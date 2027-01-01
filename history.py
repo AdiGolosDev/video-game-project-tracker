@@ -40,6 +40,14 @@ def snapshot(data, message):
         git(data, "commit", "-q", "--no-verify", "-m", message)
 
 
+def head(data):
+    """The commit that holds the files as they are shown now."""
+    try:
+        return git(data, "rev-parse", "HEAD").strip()
+    except (OSError, RuntimeError):
+        return None  # Before the first sync
+
+
 def tidy_old(folder):
     """Small files are in the git history already, so only big ones stay in old/<date>/."""
     for root, _, names in os.walk(folder, topdown=False):
