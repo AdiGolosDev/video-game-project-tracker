@@ -14,6 +14,11 @@ If `TRACKER_HANDOFF.md` exists in this folder, read it first. It is private and 
 - Never commit passwords, keys, addresses, device names, private files or real screenshots. Tests and screenshots use made-up demo entries.
 - Before every push, check everything that will be published, including commit messages and author details. Published history can't be taken back.
 
+## Going live
+- The server and the computer with the game always run the same commit: `python3 deploy/release.py COMMIT` updates both together. Going back is the same command with the older commit.
+- Nothing live ever runs from this working folder. The sync job and the sync by hand use the released copy, because this folder can hold unfinished work at any moment.
+- Look at a trial of the sync before and after. New tables or fields need a tested way back first.
+
 ## Safety
 - The tracker must never be reachable from the public internet: no public tunnel, no router port. Only the home network and the private VPN may reach it, and it always needs a password.
 - Only serve files from the allowed folders, and refuse requests sent by other websites.

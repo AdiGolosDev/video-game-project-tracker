@@ -260,6 +260,28 @@ class SyncTest(TrackerTest):
         self.sync("--allow-shrink")
         self.assertIsNone(self.store.status()["sync_problem"])
 
+    def test_unexpected_errors_are_shown_too(self):
+        self.sync()
+        # The server answers without something this version needs
+        fake = self.root / "tracker.py"
+        fake.write_text(f"""import json, subprocess, sys
+result = subprocess.run([sys.executable, "{CODE}/tracker.py", *sys.argv[1:]], stdin=sys.stdin, stdout=subprocess.PIPE)
+if "sync-finish" in sys.argv:
+    answer = json.loads(result.stdout)
+    del answer["status"]
+    print(json.dumps(answer))
+else:
+    sys.stdout.buffer.write(result.stdout)
+sys.exit(result.returncode)
+""")
+        settings = self.root / "sync.toml"
+        settings.write_text(settings.read_text().replace(f"{CODE}/tracker.py", str(fake)))
+        self.assertIn("KeyError", self.sync(works=False))
+        self.assertIn("KeyError: 'status'", self.store.status()["sync_problem"])
+        self.write_sync_settings()
+        self.sync()
+        self.assertIsNone(self.store.status()["sync_problem"])
+
     def test_changes_by_others_to_the_ratings_are_not_overwritten(self):
         self.sync()
         put(self.game / "art/feedback.json", "{}\n")

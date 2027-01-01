@@ -29,6 +29,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -517,13 +518,16 @@ def main():
             sync(settings, server, options.trial, options.allow_shrink)
         except Unreachable as problem:
             print(f"The server can't be reached right now: {problem}")
-        except (Stop, subprocess.SubprocessError, OSError, ValueError) as problem:
+        except Exception as problem:  # Whatever it is, he must see in the tracker that the sync doesn't work
             text = str(problem)
+            if not isinstance(problem, Stop):
+                traceback.print_exc()
+                text = f"Unexpected error, {type(problem).__name__}: {text}"
             if server and not options.trial:
                 try:
                     server.ask("sync-problem", data={"problem": text})
-                except (Stop, Unreachable, subprocess.SubprocessError, OSError):
-                    pass
+                except Exception:
+                    traceback.print_exc()
             sys.exit(f"Stopped: {text}")
 
 
