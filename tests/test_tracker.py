@@ -290,6 +290,25 @@ class SyncTest(TrackerTest):
         self.sync()
         self.assertEqual([path.read_bytes()[:6] for path in (self.root / "state/backups").iterdir()], [b"SQLite"])
 
+    def test_the_status_file_tells_what_was_said(self):
+        self.sync()
+        status = self.game / "viewer/tracker-status.md"
+        art = status.read_text().split("## Art:")[1].split("\n## ")[0]
+        self.assertIn("- enemies/slime", art.splitlines())
+        self.store.comment("art", "enemies/slime", "Too flat.\nMore shine.")
+        self.rate("art", "enemies/slime", "keep-working")
+        self.rate("effects", "splash", "approved", version="B")
+        self.sync()
+        text = status.read_text()
+        art = text.split("## Art:")[1].split("\n## ")[0]
+        self.assertNotIn("- enemies/slime", art.splitlines())
+        ratings = text.split("## Newest ratings")[1].splitlines()
+        slime = next(line for line in ratings if " enemies/slime: " in line)
+        self.assertIn("**keep-working**", slime)
+        self.assertIn("Too flat. More shine.", slime)
+        splash = next(line for line in ratings if " splash: " in line)
+        self.assertIn("**approved**, version B", splash)
+
 
 class StoreTest(TrackerTest):
     def test_used_files_and_wrong_versions_are_refused(self):
