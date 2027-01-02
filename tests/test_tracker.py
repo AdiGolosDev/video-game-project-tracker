@@ -352,7 +352,7 @@ sys.exit(result.returncode)
     def test_the_status_file_tells_what_was_said(self):
         self.sync()
         status = self.game / "viewer/tracker-status.md"
-        self.assertIn("REVIEW Slime, round 1: 1 files wait for his verdict", status.read_text())
+        self.assertIn("REVIEW Slime, round 1: 1 file waits for his verdict", status.read_text())
         self.rate("art", "enemies/slime", "keep-working", comment="Too flat.\nMore shine.")
         self.rate("effects", "splash", "approved", version="B")
         self.sync()

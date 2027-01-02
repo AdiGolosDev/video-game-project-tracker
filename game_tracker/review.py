@@ -687,7 +687,7 @@ class Review:
                 db.execute("DELETE FROM rounds WHERE id NOT IN (SELECT round FROM pieces) AND id NOT IN (SELECT round FROM namings)")
                 self.remove_empty_topics(db)
                 waiting = len(full) - len(there)
-                text = f"{len(there)} files are in the round." + (f" {waiting} haven't arrived yet and join it when they do." if waiting else "")
+                text = f"Files in the round: {len(there)}." + (f" Not here yet: {waiting}. They join it when they arrive." if waiting else "")
                 for older in unjudged:
                     number = db.execute("SELECT number FROM rounds WHERE id = ?", (older,)).fetchone()["number"]
                     text += f" He hasn't judged all of round {number}, and the new one takes its place. Name files that belong together in one call."

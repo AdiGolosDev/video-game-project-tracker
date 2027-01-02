@@ -412,7 +412,7 @@ class Agents:
             milestone = [f"Milestone #{current['id']} {quote(current['title'], 120)}, {state}, {finished} of its {len(counted)} {word} done"]
             milestone += [f"Phase in work: {line(note)}" for note in phases if note["state"] == "doing"]
             milestone += [f"Next phase: {line(note)}" for note in phases if note["state"] == "planned"][:1]
-        to_review = [f"REVIEW {clean(topic['name'])}, round {part['number']}: {sum(item['needs'] for item in part['pieces'])} files wait for his verdict"
+        to_review = [f"REVIEW {clean(topic['name'])}, round {part['number']}: {(files := sum(item['needs'] for item in part['pieces']))} {'file waits' if files == 1 else 'files wait'} for his verdict"
                      for topics in self.store.review.lists().values() for topic in topics for part in topic["rounds"] if part["status"] == "review"]
         open_tasks = []
         for area in dict.fromkeys(note["area"] for note in tasks):
