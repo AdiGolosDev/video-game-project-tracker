@@ -11,8 +11,9 @@ import { makeMarks } from "/marks.js";
 import { arrange, element, makeNotes } from "/notes.js";
 import { onOutbox, sendNotes, waitingNotes } from "/outbox.js";
 import { makePart } from "/part.js";
-import { now, pause, play, player, seek, setLoop, setOriginal, setVolume } from "/player.js";
+import { now, pause, play, player, seek, setLoop, setOriginal, setVolume, stop } from "/player.js";
 import { isOpen, makeRow, onRows, showRows } from "/rows.js";
+import { swipeDown } from "/swipe.js";
 import { AREAS, draftKey, makeTopic, used } from "/topic.js";
 
 const $ = selector => document.querySelector(selector);
@@ -677,6 +678,7 @@ function tick() {
 player.onchange = () => {
   for (const view of views.values()) view.redraw?.();
   if (page === "library") drawLibrary();
+  for (const { tiles } of kept.values()) for (const tile of tiles.values()) tile.drawHear(player.playing ? player.key : null);
   part.draw();
   drawBar();
   if (!ticking) tick();
@@ -686,6 +688,8 @@ const togglePlay = () => {
   else play(player).catch(problem => showError(`Can't play ${player.name}: ${problem.message}`));
 };
 $("#bar-play").onclick = togglePlay;
+$("#bar-close").onclick = stop;
+swipeDown($("#bar"), stop);
 $("#bar-seek").oninput = event => seek(event.target.valueAsNumber);
 $("#bar-loop").checked = player.loop;
 $("#bar-loop").onchange = event => setLoop(event.target.checked);

@@ -106,8 +106,19 @@ export function makeTile({ open, play }) {
   button.onclick = () => open(topic);
   tile.append(button);
 
+  // playing: the key of the song that sounds
+  function drawHear(playing) {
+    if (!hear) return;
+    const item = mainOf(roundOf(topic));
+    const sounds = playing === item.key;
+    hear.textContent = sounds ? "❚❚" : "▶";
+    hear.setAttribute("aria-label", `${sounds ? "Pause" : "Play"} ${topic.name}`);
+    hear.onclick = () => play(item, sounds);
+  }
+
   return {
     element: tile,
+    drawHear,
     update(newTopic, { open: openMarks, playing }) {
       topic = newTopic;
       const round = roundOf(topic);
@@ -124,10 +135,7 @@ export function makeTile({ open, play }) {
         hear.className = "round";
         tile.append(hear);
       }
-      const sounds = playing === item.key;
-      hear.textContent = sounds ? "❚❚" : "▶";
-      hear.setAttribute("aria-label", `${sounds ? "Pause" : "Play"} ${topic.name}`);
-      hear.onclick = () => play(item, sounds);
+      drawHear(playing);
     },
   };
 }

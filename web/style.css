@@ -271,6 +271,10 @@ dialog .chips, dialog .switch { background: var(--page); }
 #undo button { flex: none; border-color: currentColor; }
 #undo button:hover { border-color: currentColor; background: none; text-decoration: underline; }
 #bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 24px; border-top: 1px solid var(--line); background: var(--card); }
+#bar { touch-action: pinch-zoom; transition: transform .18s; } /* A swipe down puts it away, see swipe.js */
+#bar.moving { transition: none; }
+#bar-close { flex: none; width: 44px; padding: 0; color: var(--text); font-size: 18px; }
+#bar label .icon { display: none; }
 #bar label { display: flex; align-items: center; gap: 6px; }
 #bar-time { color: var(--dim); font-variant-numeric: tabular-nums; }
 #bar-seek { flex: 1 1 160px; }
@@ -446,6 +450,9 @@ dialog .problem { margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; b
   #bar label { gap: 4px; min-height: 44px; }
   #bar .round { width: 44px; height: 44px; }
   #bar-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #bar-time { order: 2; }
+  #bar label .word { display: none; }
+  #bar label .icon { display: block; }
   #bar-seek { order: 2; flex: 1 1 0; min-width: 0; min-height: 44px; }
   #bar label:last-of-type { order: 2; }
   #bar-volume { width: 80px; }

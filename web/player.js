@@ -110,6 +110,14 @@ export function pause() {
   player.onchange();
 }
 
+/** Ends it and forgets the song. One that is still loading doesn't start any more. */
+export function stop() {
+  order++;
+  silence();
+  Object.assign(player, { key: null, source: null, small: null, state: null, name: "", duration: 0, position: 0, playing: false, part: null });
+  player.onchange();
+}
+
 export function seek(share) {
   const position = Math.min(share, 0.9999) * player.duration;
   if (player.playing) return play(player, position);

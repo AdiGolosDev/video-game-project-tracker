@@ -40,6 +40,7 @@ PAGE = {
     "/library.js": ("library.js", "text/javascript"),
     "/topic.js": ("topic.js", "text/javascript"),
     "/picture.js": ("picture.js", "text/javascript"),
+    "/swipe.js": ("swipe.js", "text/javascript"),
     "/zoom.js": ("zoom.js", "text/javascript"),
     "/gif.js": ("gif.js", "text/javascript"),
     "/marks.js": ("marks.js", "text/javascript"),
