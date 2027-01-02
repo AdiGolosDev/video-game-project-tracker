@@ -83,15 +83,15 @@ class DemoTest(unittest.TestCase):
             self.assertEqual([file.name for file in other.iterdir()], [name])
 
     def test_approve_and_new_round(self):
-        part = next(part for topic in self.store.review.lists()["art"] for part in topic["rounds"] if part["pieces"][0]["name"] == "creatures/slime_v2")
+        part = next(part for topic in self.store.review.lists()["art"] for part in topic["rounds"] if part["pieces"][0]["name"] == "creatures/slime_v3")
         self.store.review.say(part["id"], part["token"], rating="approved")
         art = self.folder / "files/art"
-        (art / "draft/creatures/dragon_v3.png").write_bytes((art / "draft/creatures/dragon_v1.png").read_bytes())
+        (art / "draft/creatures/dragon_v4.png").write_bytes((art / "draft/creatures/dragon_v1.png").read_bytes())
         demo.take_in(self.store, self.done)
-        self.assertTrue((art / library.POTENTIAL / "creatures/slime_v2.png").exists())
-        self.assertFalse((art / "draft/creatures/slime_v2.png").exists())
+        self.assertTrue((art / library.POTENTIAL / "creatures/slime_v3.png").exists())
+        self.assertFalse((art / "draft/creatures/slime_v3.png").exists())
         dragon = next(topic for topic in self.store.review.lists()["art"] if topic["name"] == "Dragon")
-        self.assertEqual(sorted(part["number"] for part in dragon["rounds"]), [1, 2, 3])
+        self.assertEqual(sorted(part["number"] for part in dragon["rounds"]), [1, 2, 3, 4])
 
     def test_songs_have_a_waveform(self):
         for song in self.store.review.lists()["music"]:
