@@ -46,6 +46,13 @@ export function makePart({ marks }) {
   function draw() {
     if (!buffer || !dialog.open) return;
     const sounding = isOurs() ? now() : null;
+    if (fromHere !== null && sounding !== null && sounding < fromHere) {
+      // The song ended or began again: what he meant goes to its end
+      const from = fromHere;
+      fromHere = null;
+      add({ from, to: buffer.duration });
+      return;
+    }
     const mark = chosen();
     const current = shape ?? (mark && timesOf(mark));
     const parts = mine().filter(other => other.key !== selected).map(other => ({ ...timesOf(other), number: other.number }));
@@ -64,6 +71,7 @@ export function makePart({ marks }) {
     starts.disabled = !(isOurs() && player.playing);
     starts.textContent = fromHere === null ? "From here" : `To here (from ${clock(fromHere)})`;
     starts.classList.toggle("primary", fromHere !== null);
+    $("#part-limit").hidden = fromHere === null || (sounding ?? 0) - fromHere < LONGEST;
   }
 
   function drawList() {
