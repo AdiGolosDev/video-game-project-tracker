@@ -30,6 +30,7 @@ sys.path.insert(0, str(CODE))
 import connection  # noqa: E402
 import agent  # noqa: E402
 import agents  # noqa: E402
+import hearing  # noqa: E402
 import history  # noqa: E402
 import library  # noqa: E402
 import receive  # noqa: E402
@@ -450,7 +451,7 @@ class ReviewTest(TrackerTest):
                      "cards/gold_overview_0_3", "ui/valve_view", "ui/x_v", "ui/x_version2", "a_v2/b"):
             self.assertEqual(split_name(name), (name, None))
         self.assertEqual(split_name("enemies/dragon_v12_idle_big"), ("enemies/dragon", 12))
-        self.assertEqual(split_name("typing_v3"), ("typing", 3))
+        self.assertEqual(split_name("jump_v3"), ("jump", 3))
 
     def test_one_verdict_for_the_whole_round(self):
         self.put_rounds()
@@ -1436,6 +1437,24 @@ def wav(seconds=0.5, rate=8000, channels=1, extra=b""):
     return data[:12] + extra + data[12:]
 
 
+def clicks(length, *places, soft=0, under=0, rate=48000):
+    """A cut-out of so many milliseconds with a click at each place. soft: it takes so many milliseconds to get loud. under: a steady sound."""
+    samples = array.array("h", [under if at % 96 < 48 else -under for at in range(length * rate // 1000)])
+    for place in places:
+        for at in range(max(soft, 30) * rate // 1000):
+            loud = at / (soft * rate / 1000) if soft else 1 - at / (30 * rate / 1000)
+            where = place * rate // 1000 + at
+            if where < len(samples):
+                samples[where] = max(-32000, min(32000, samples[where] + int(20000 * loud) * (1 if at % 40 < 20 else -1)))
+    file = io.BytesIO()
+    with wave.open(file, "wb") as sound:
+        sound.setnchannels(1)
+        sound.setsampwidth(2)
+        sound.setframerate(rate)
+        sound.writeframes(samples.tobytes())
+    return file.getvalue()
+
+
 class MarksTest(TrackerTest):
     def setUp(self):
         super().setUp()
@@ -1855,7 +1874,7 @@ class MarksTest(TrackerTest):
     def test_parts_that_are_refused(self):
         key = self.part_of_song()
         state = self.store.marks.for_page()
-        for values in ({"start": 800, "end": 200}, {"end": 250}, {"end": 2001}, {"end": 40_000, "width": 50_000}, {"points": [[1, 0]]}, {"area": "effects"}, {"name": "cat"}, {"area": "art"}):
+        for values in ({"start": 800, "end": 200}, {"end": 250}, {"end": 2001}, {"end": 40_000, "width": 50_000}, {"points": [[1, 0]]}, {"area": "films"}, {"name": "cat"}, {"area": "art"}):
             with self.assertRaises(Refused, msg=values):
                 self.part_of_song(**values)
         for wrong in (b"RIFF", wav()[:-3], wav(rate=96000), wav()[:20] + b"\3\0" + wav()[22:], b"RIFF" + b"\0" * 6_000_000, png()):
@@ -1969,6 +1988,102 @@ class MarksTest(TrackerTest):
         put(old, at=int(time.time()) - 15 * 86400)
         self.tracker("marks", "slime")
         self.assertFalse(old.exists())
+
+
+    # ---------- Moments in films ----------
+
+    def moment(self, start=1000, end=1017, key=None, words="too late", **values):
+        """A mark on the round "splash", whose films would have 120 pictures in 2 seconds."""
+        key = key or secrets.token_hex(16)
+        mark = {"key": key, "area": "effects", "name": "splash", "version": self.item("effects", "splash")["token"], "file": "B.mp4", "width": 2000, "height": 1,
+                "frame": round(start * .06) + 1, "frames": 120, "points": [[start, 0], [end, 1]], "words": words, "number": 1, **values}
+        self.store.marks.save(**mark)
+        return key
+
+    def send_moment(self, key):
+        part = self.part("effects", "splash")
+        self.store.review.say(part["id"], part["token"], marks=[key])
+        with self.store.open() as db:
+            return db.execute("SELECT id FROM marks WHERE key = ?", (key,)).fetchone()[0]
+
+    def films(self, folder, *names, at=9):
+        for name in names:
+            put(self.game / f"music/sfx/review/{folder}/{name}.mp4", f"{folder} {name}", OLD + at)
+        self.sync()
+
+    def test_a_moment_in_a_film(self):
+        before, key = self.store.for_sync()["feedback"]["effects"], self.moment(start=500, end=700)
+        self.moment(key=key)  # He goes on by some pictures: the one that is shown counts
+        sound = clicks(1017, 540)  # Half a second in front of the mark, so the click is 40 ms after it
+        self.store.marks.add_pictures(key, self.text(png(30, 6)), None, self.text(sound))
+        page = self.store.marks.for_page()[0]
+        self.assertEqual((page["file"], page["frame"], page["points"], page["pictured"]), ("B.mp4", 61, [[1000, 0], [1017, 1]], True))
+        number = self.send_moment(key)
+        self.assertEqual(self.store.for_sync()["feedback"]["effects"], before)  # No verdict
+        text = self.tracker("marks", "splash")
+        self.assertRegex(text, rf'## Mark {number} on splash \(B.mp4\), round 1, sent .*: open\nHIM: "too late"\nMoment: 0:01.000, picture 61 of 120\n')
+        self.assertIn("Measured from the beginning of this picture: the nearest sound starts 40 ms after it (at 0:01.040)\n", text)
+        self.assertIn("not a verdict", text)
+        files = [Path(path) for path in re.findall(r": (/\S+\.(?:wav|png))", text)]
+        self.assertEqual([file.read_bytes() for file in files], [sound, png(30, 6)])
+        self.assertRegex(self.tracker("brief", "--role", "music"), "1 mark on the film, see: tracker marks")
+        history = self.store.review.history(self.topic("effects", "Splash")["id"])["rounds"][0]["lines"][0]
+        self.assertEqual((history["marks"][0]["file"], history["marks"][0]["points"]), ("B.mp4", [[1000, 0], [1017, 1]]))
+        self.assertIn("Part: 0:00.500 to 0:00.700, pictures 31 to 42 of 120", self.tracker("marks", "splash") if self.send_moment(self.moment(start=500, end=700)) else "")
+
+    def test_the_agent_names_the_film(self):
+        number = self.send_moment(self.moment())
+        fix = lambda *words, works=True: self.tracker("fix", str(number), "a bit sooner", *words, "--role", "music", works=works)
+        self.assertIn("no newer round", fix("--file", "B", works=False))
+        self.assertIn("splash/A or splash/B", fix("--file", "splash/C", works=False))
+        self.assertIn("hasn't arrived yet", fix("--file", "splash_v2/B"))  # The sync brings it
+        self.assertEqual(self.one(number)["answer"]["missing"], "splash_v2/B.mp4")
+        self.films("splash_v2", "A", "B", "C")
+        answer = self.one(number)["answer"]
+        self.assertEqual((answer["item"]["name"], answer["film"]["name"], answer["frame"], answer["missing"]), ("splash_v2", "splash_v2/B.mp4", None, None))
+        self.assertIn("splash_v2/B.mp4", answer["film"]["address"])
+        for words in ([], ["--file", "splash_v2"], ["--file", "D"], ["--file", "splash_v2/D"]):
+            self.assertIn("--file splash_v2/A or splash_v2/B or splash_v2/C", fix(*words, works=False), words)
+        self.assertIn("REFUSED", fix("--file", "C", "--frame", "3", works=False))
+        for words in (["--file", "c"], ["--file", "music/sfx/review/splash_v2/C.mp4", "--from", "0:01.25"]):
+            fix(*words)
+            self.assertEqual(self.one(number)["answer"]["film"]["name"], "splash_v2/C.mp4")
+        self.assertEqual(self.one(number)["answer"]["frame"], 1250)
+        self.assertIn("(see splash_v2/C.mp4, from 0:01.250)", self.tracker("marks", "splash"))
+        # Still wrong: what he heard is no answer any more. A round with a single film needs no name
+        answer = self.one(number)["answer"]["item"]
+        self.store.marks.judge(number, "wrong", "now it is too early", answer["name"], answer["token"])
+        self.assertIsNone(self.one(number)["answer"])
+        self.films("splash_v3", "A", at=19)
+        self.assertEqual(self.one(number)["answer"]["film"]["name"], "splash_v3/A.mp4")
+        fix()
+        self.assertEqual(self.one(number)["answer"]["film"]["name"], "splash_v3/A.mp4")
+        self.store.marks.judge(number, "fixed")
+        self.assertIsNone(self.one(number))
+
+    def test_moments_that_are_refused(self):
+        for values in ({"end": 1000}, {"end": 2001}, {"file": "C.mp4"}, {"file": "../A.mp4"}, {"frames": 0, "frame": 0}, {"frame": 121},
+                       {"points": [[1000, 0]]}, {"end": 41_000, "width": 50_000}):
+            with self.assertRaises(Refused, msg=values):
+                self.moment(**values)
+        self.assertEqual(self.store.marks.for_page(), [])
+
+    def test_where_a_sound_starts(self):
+        """A wrong number is worse than none."""
+        near = lambda sound, mark=500: hearing.nearest(hearing.loudness(sound), mark)
+        self.assertEqual(near(clicks(1000, 540)), ("clear", [40]))
+        self.assertEqual(near(clicks(1000, 452)), ("clear", [-48]))
+        self.assertEqual(near(clicks(1000, 500)), ("clear", [0]))
+        self.assertEqual(near(clicks(1000, 300, 540)), ("clear", [40]))
+        self.assertEqual(near(clicks(1000, 420, 590)), ("clear", [-80, 90]))  # About equally near
+        kind, distances = near(clicks(1000, 540, soft=4))  # A real click needs a moment to get loud. It is still one sound
+        self.assertEqual((kind, len(distances)), ("clear", 1))
+        self.assertAlmostEqual(distances[0], 40, delta=2)
+        self.assertEqual(near(clicks(1000)), ("none", []))
+        self.assertEqual(near(clicks(1000, 540, soft=200)), ("unsure", []))  # It swells, like wind
+        self.assertEqual(near(clicks(1000, 540, under=3000)), ("unsure", []))  # Over another sound
+        self.assertEqual(near(clicks(1000, 50)), ("unsure", []))  # It may have begun before the cut-out
+        self.assertEqual(near(clicks(1000, 400, 540, soft=200)), ("unsure", []))
 
 
 class StoreTest(TrackerTest):

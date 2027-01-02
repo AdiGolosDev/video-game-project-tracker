@@ -11,7 +11,7 @@ I'm building it for my own game, a typing roguelike. It's early and changes ofte
 - **The server** runs `tracker.py`: the website, the ratings and the history of old versions. It needs Python 3.12 and git.
 - **The computer with the game** runs `sync.py` every few minutes. It sends new files over SSH, fetches your ratings and moves approved art. It needs Python 3.12, ffmpeg and git.
 
-Draw around the spot you mean on a picture, or on one frame of an animation, or choose a part of a song, and write a few words to it. Your agents get your words, the position and a cut-out of the spot or the sound. The mark stays open until you say it is fixed: the next version stands beside what you marked.
+Draw around the spot you mean on a picture, or on one frame of an animation, or choose a part of a song or a moment in a film with SFX, and write a few words to it. Your agents get your words, the position and a cut-out of the spot or the sound. The mark stays open until you say it is fixed: the next version stands beside what you marked.
 
 The start page is a list of what waits for you: "To do:" and one sentence. Open a line and everything that belongs to it is inside: the picture or song, the marks to check, a box for your words. Everything else is in the library. You keep your tasks and ideas next to it. Nothing you say is ever deleted, and a wrong tap can be undone right after.
 
@@ -25,7 +25,7 @@ Settings: [settings.example.toml](settings.example.toml) and [sync.example.toml]
 
 After a phase or at the end of a session an agent reports with one command: what it did, problems, what you should test, what is next. The test then waits for you, and you say "Done" or send it back with a few words. Files, verdicts and commits arrive by themselves. If there are commits without a report, the page says so. When you tell an agent to check the tracker, `tracker news ID` shows only what is new since it last looked.
 
-`tracker marks TOPIC` shows the spots and parts you marked, and saves the cut-outs on the agent's computer.
+`tracker marks TOPIC` shows the spots and parts you marked, and saves the cut-outs on the agent's computer. For a moment in a film that is the exact picture, the sound around it, and where the nearest sound starts, measured in milliseconds. If that can't be measured for sure, it says so.
 
 The names of the roles stand in the server's settings (see `settings.example.toml`).
 

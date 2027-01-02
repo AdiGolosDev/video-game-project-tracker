@@ -185,15 +185,23 @@
   </div>
   <p id="part-problem" role="status"></p>
   <div id="part-body" hidden>
-    <canvas id="part-whole" aria-label="The whole song"></canvas>
+    <div id="part-screen" hidden>
+      <video id="part-film" playsinline></video>
+      <div class="steps">
+        <button id="part-back" aria-label="One picture back" title="One picture back (left arrow key)">‹</button>
+        <strong id="part-picture"></strong>
+        <button id="part-on" aria-label="One picture on" title="One picture on (right arrow key)">›</button>
+      </div>
+    </div>
+    <canvas id="part-whole" aria-label="The whole sound"></canvas>
     <div class="row">
       <button id="part-play" title="Play or pause (space bar)"></button>
       <button id="part-from"></button>
       <span id="part-place" class="info"></span>
       <span id="part-limit" class="updated" role="status" hidden>A part has at most 30 seconds. It ends there.</span>
-      <div id="part-list" aria-label="Marks on this song" hidden></div>
+      <div id="part-list" aria-label="Marks on it" hidden></div>
     </div>
-    <p class="info">Drag over the part you mean, or tap a moment. Or play the song and press "From here" and "To here".</p>
+    <p id="part-hint" class="info"></p>
     <div id="part-chosen" hidden>
       <canvas id="part-close" aria-label="The chosen part. Drag its ends"></canvas>
       <div class="row">

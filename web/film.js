@@ -94,5 +94,8 @@ export function makeFilm(stage, { onversion, onplay, onerror }) {
       onerror(`Can't load ${item.name}: ${problem.message}`);
     }
   }
-  return { show, version: () => current, seen: () => shownState };
+  return {
+    show, version: () => current, seen: () => shownState, pause: () => video.pause(),
+    watched: () => item?.versions.find(({ name }) => name === current), // { name, address }
+  };
 }

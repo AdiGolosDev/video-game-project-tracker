@@ -2,7 +2,7 @@
 // the history also by home.js.
 import { makeThumb } from "/library.js";
 import { cutSign, inPieces, isWide, setSize } from "/picture.js";
-import { clock } from "/sound.js";
+import { clock, exact } from "/sound.js";
 
 const $ = selector => document.querySelector(selector);
 const SMALL = 120; // The height of an old picture until it is tapped
@@ -211,10 +211,11 @@ function historyLine(entry, body) {
 // What he marked: the number, his words, the cut-out and what happened to it
 function markList(marks) {
   const list = element("div", "", "mark-list");
-  for (const { number, name, frame, frames, words, picture, sound, points, log } of marks) {
+  for (const { number, area, name, file, frame, frames, words, picture, sound, points, log } of marks) {
+    const time = area === "effects" ? exact : clock;
     const row = element("div");
     const text = element("div");
-    text.append(element("p", words || "(no words)"), element("div", [name, points && `${clock(points[0][0] / 1000)} to ${clock(points[1][0] / 1000)}`, frames && `frame ${frame} of ${frames}`].filter(Boolean).join(" · "), "info"));
+    text.append(element("p", words || "(no words)"), element("div", [area === "effects" ? `${name}, ${file}` : name, points && `${time(points[0][0] / 1000)} to ${time(points[1][0] / 1000)}`, frames && `${area === "effects" ? "picture" : "frame"} ${frame} of ${frames}`].filter(Boolean).join(" · "), "info"));
     for (const { at, who, kind, words: said } of log) {
       const verdict = { fixed: "You: fixed", wrong: "You: still wrong" }[kind];
       text.append(element("div", `${day(at)} · ${verdict ? [verdict, said].filter(Boolean).join(". ") : byAgent(who, said)}`, "check-line"));
@@ -223,7 +224,7 @@ function markList(marks) {
     if (picture) {
       const image = element("img");
       image.src = picture;
-      image.alt = `Mark ${number}: ${points ? "the song with the part" : "the spot without and with the line"}`;
+      image.alt = `Mark ${number}: ${area === "effects" ? "the pictures around the moment" : points ? "the song with the part" : "the spot without and with the line"}`;
       image.loading = "lazy";
       row.append(image);
     }

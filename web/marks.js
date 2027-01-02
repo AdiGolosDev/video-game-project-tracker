@@ -1,5 +1,6 @@
-// Marks: spots he draws on a picture, or parts of a song. This file keeps them, draws them and makes the pictures for the agents.
+// Marks: spots he draws on a picture, parts of a song or moments in a film. This file keeps them, draws them and makes the pictures for the agents.
 // large.js and part.js are the views he marks in. A mark is saved like typed text: first on this device, then on the server.
+import { drawAround, openFilm } from "/filmtime.js";
 import { openGif } from "/gif.js";
 import { colour } from "/icons.js";
 import { isStrip } from "/picture.js";
@@ -7,6 +8,7 @@ import { openSong } from "/player.js";
 import { asText as soundAsText, pictureOf, wavOf } from "/sound.js";
 
 const SAVE_MS = 500;
+const NEAR = 0.5; // So many seconds before and after a moment go along. hearing.py counts on it
 const SEND_MS = 60000; // Pictures take longer than text
 const MOST_POINTS = 200;
 const SPOT_SIDE = 480; // The cut-out is enlarged up to about this size
@@ -246,8 +248,16 @@ export function makeMarks({ post, pieceOf, showError, changed }) {
     if (made.spot) mark.pictured = true;
   }
 
-  // Makes the pictures of a mark out of the frame that is shown right now, or the sound of a part out of its song
+  // Makes the pictures of a mark out of the frame that is shown right now, or the sound of a part out of its song or film
   function picture(mark, source) {
+    if (mark.area === "effects") {
+      const [from, to] = mark.points.map(([time]) => time / 1000);
+      pictures.set(mark.key, async () => ({
+        spot: asText(await drawAround(source, from, to)),
+        sound: await soundAsText(wavOf(source.buffer, Math.max(0, from - NEAR), Math.min(source.buffer.duration, to + NEAR))),
+      }));
+      return;
+    }
     if (mark.area === "music") {
       const [from, to] = mark.points.map(([time]) => time / 1000);
       pictures.set(mark.key, async () => ({
@@ -292,12 +302,12 @@ export function makeMarks({ post, pieceOf, showError, changed }) {
       const mark = all().find(other => other.key === key);
       if (mark && !mark.sent && mark.words !== words) put({ ...mark, words });
     },
-    // Another part of the song
-    reshape(key, points, buffer) {
+    // Another part of the song or film. place: { points, frame, frames }
+    reshape(key, place, source) {
       const mark = all().find(other => other.key === key);
       if (!mark || mark.sent) return;
-      const fresh = { ...mark, points, pictured: false };
-      picture(fresh, buffer);
+      const fresh = { ...mark, ...place, pictured: false };
+      picture(fresh, source);
       put(fresh);
     },
     // source: the canvas with this frame, to draw the whole picture again without the mark
@@ -306,7 +316,7 @@ export function makeMarks({ post, pieceOf, showError, changed }) {
       if (!mark || mark.sent) return;
       pictures.delete(key);
       put({ ...mark, removed: true }, 0);
-      if (mark.area === "music") return;
+      if (mark.area !== "art") return;
       const other = of({ name: mark.name, token: mark.version }).find(other => other.frame === mark.frame);
       if (!other) return;
       const same = of({ name: mark.name, token: mark.version }).filter(left => left.frame === mark.frame);
@@ -324,7 +334,10 @@ export function makeMarks({ post, pieceOf, showError, changed }) {
         if (mark.pictured && !pictures.has(mark.key)) continue;
         // The page was closed before its pictures were sent. They can only be made from the same version
         const piece = pieceOf(area, mark.name);
-        if (!pictures.has(mark.key) && piece?.token === mark.version && piece.preview && area === "music") {
+        const film = piece?.versions?.find(({ name }) => `${name}.mp4` === mark.file);
+        if (!pictures.has(mark.key) && piece?.token === mark.version && film) {
+          picture(mark, await openFilm(film.address));
+        } else if (!pictures.has(mark.key) && piece?.token === mark.version && piece.preview && area === "music") {
           picture(mark, await openSong({ source: piece.preview, small: piece.small }));
         } else if (!pictures.has(mark.key) && piece?.token === mark.version && piece.preview) {
           const opened = await openPicture(piece.preview);

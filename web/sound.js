@@ -8,10 +8,16 @@ export const clock = seconds => {
   return `${Math.floor(tenths / 600)}:${String(Math.floor(tenths % 600 / 10)).padStart(2, "0")}.${tenths % 10}`;
 };
 
-// The loudness of the first channel, PER_SECOND times a second, from 0 to 1
-export function loudness(buffer) {
+// To the millisecond, for films
+export const exact = seconds => {
+  const all = Math.round(seconds * 1000);
+  return `${Math.floor(all / 60000)}:${String(Math.floor(all % 60000 / 1000)).padStart(2, "0")}.${String(all % 1000).padStart(3, "0")}`;
+};
+
+// The loudness of the first channel, so many times a second, from 0 to 1
+export function loudness(buffer, perSecond = PER_SECOND) {
   const samples = buffer.getChannelData(0);
-  const size = buffer.sampleRate / PER_SECOND;
+  const size = buffer.sampleRate / perSecond;
   const bars = new Float32Array(Math.ceil(samples.length / size));
   let loudest = 0.001;
   for (let bar = 0; bar < bars.length; bar++) {
@@ -25,8 +31,8 @@ export function loudness(buffer) {
   return bars.map(bar => bar / loudest);
 }
 
-// Draws the time from..to. parts: [{ from, to, number, strong }], now: the place that sounds, or null
-export function drawSound(context, { width, height, bars, from, to, parts = [], now = null }) {
+// Draws the time from..to. parts: [{ from, to, number, strong }], now: the place that sounds, or null. lines: where pictures of a film begin
+export function drawSound(context, { width, height, bars, from, to, parts = [], now = null, perSecond = PER_SECOND, lines = [] }) {
   const at = time => (time - from) / (to - from) * width;
   context.clearRect(0, 0, width, height);
   for (const part of parts) {
@@ -35,10 +41,12 @@ export function drawSound(context, { width, height, bars, from, to, parts = [], 
     context.fillRect(at(part.from), 0, Math.max(2, at(part.to) - at(part.from)), height);
   }
   context.globalAlpha = 1;
-  const step = Math.max(3, width / ((to - from) * PER_SECOND));
+  context.fillStyle = colour("rule");
+  for (const line of lines) context.fillRect(Math.round(at(line)), 0, 1, height);
+  const step = Math.max(3, width / ((to - from) * perSecond));
   for (let x = 0; x < width; x += step) {
-    const first = Math.floor((from + x / width * (to - from)) * PER_SECOND);
-    const last = Math.max(first + 1, Math.floor((from + (x + step) / width * (to - from)) * PER_SECOND));
+    const first = Math.floor((from + x / width * (to - from)) * perSecond);
+    const last = Math.max(first + 1, Math.floor((from + (x + step) / width * (to - from)) * perSecond));
     let loud = 0;
     for (let bar = first; bar < last; bar++) loud = Math.max(loud, bars[bar] ?? 0);
     const size = Math.max(2, loud * (height - 8));

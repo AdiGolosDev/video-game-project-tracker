@@ -1,10 +1,11 @@
 // Comparing: each open mark of a topic with its old cut-out, beside the same place in the newest version.
 // He says "Fixed" or "Still wrong". Nothing is ever drawn on the new picture as if he had marked it there.
 import { byAgent, day, element, openSheet, sideways } from "/dialogs.js";
+import { endOf, holdable, makeScreen, openFilm, pictureAt } from "/filmtime.js";
 import { openPicture, spotOf } from "/marks.js";
 import { canvasFor, inPieces, isStrip, setSize } from "/picture.js";
 import { pause, play, waveform } from "/player.js";
-import { clock } from "/sound.js";
+import { clock, exact } from "/sound.js";
 
 const plural = (number, word) => `${number} ${word}${number === 1 ? "" : "s"}`;
 
@@ -122,7 +123,41 @@ export function makeChecks({ post, load, openLarge, said }) {
     }
   }
 
+  // The film the agent named, at the same time. He can go on by single pictures here, too
+  async function drawFilm(mark, place, note) {
+    const { film: { name, address }, frame: said } = mark.answer;
+    const video = element("video");
+    const steps = element("div", "", "steps");
+    const back = element("button", "‹");
+    const where = element("strong");
+    const on = element("button", "›");
+    video.playsInline = true;
+    back.type = on.type = "button";
+    back.setAttribute("aria-label", "One picture back");
+    on.setAttribute("aria-label", "One picture on");
+    try {
+      const film = await openFilm(address);
+      if (!place.isConnected) return;
+      const from = Math.min((said ?? mark.box[0]) / 1000, film.starts.at(-1));
+      const length = (mark.box[2] - mark.box[0]) / 1000;
+      const screen = makeScreen(video, film, () => { where.textContent = `Picture ${screen.shown() + 1} · ${exact(film.starts[screen.shown()])}`; });
+      const first = pictureAt(film, from);
+      note.textContent = `${said === null ? "The same time now" : "The agent says it is here"}: ${exact(film.starts[first])} in ${name.replace(/\.mp4$/, "")}`;
+      holdable(back, () => screen.show(screen.shown() - 1));
+      holdable(on, () => screen.show(screen.shown() + 1));
+      steps.append(back, where, on);
+      place.replaceChildren(video, steps, playButton("▶ Play around it", () => screen.around({ from: film.starts[first], to: Math.max(endOf(film, first), from + length) })));
+      await screen.show(first);
+    } catch (problem) {
+      note.textContent = `This film can't be opened: ${problem.message}`;
+    }
+  }
+
   async function drawNow(mark, place, note) {
+    if (mark.area === "effects") {
+      if (mark.answer?.film) await drawFilm(mark, place, note);
+      return;
+    }
     if (mark.area === "music") {
       if (mark.answer?.item) await drawSong(mark, place, note);
       return;
@@ -171,23 +206,24 @@ export function makeChecks({ post, load, openLarge, said }) {
     const row = element("section", "", "check");
     const head = element("div", "", "check-head");
     const words = element("div");
-    const isSong = mark.area === "music";
-    const where = [mark.name, isSong && `${clock(mark.box[0] / 1000)} to ${clock(mark.box[2] / 1000)}`, mark.frames && `frame ${mark.frame} of ${mark.frames}`, `sent ${day(mark.said)}`].filter(Boolean).join(" · ");
+    const isFilm = mark.area === "effects";
+    const isSong = mark.area === "music" || isFilm; // Marked by time
+    const where = isFilm ? `${mark.name}, ${mark.file.replace(/\.mp4$/, "")} · ${exact(mark.box[0] / 1000)} · picture ${mark.frame} of ${mark.frames} · sent ${day(mark.said)}` : [mark.name, isSong && `${clock(mark.box[0] / 1000)} to ${clock(mark.box[2] / 1000)}`, mark.frames && `frame ${mark.frame} of ${mark.frames}`, `sent ${day(mark.said)}`].filter(Boolean).join(" · ");
     words.append(element("p", mark.words || "(no words)"), element("div", where, "info"));
     head.append(element("span", mark.number, "badge"), words);
     row.append(head);
     for (const { who, at, kind, words: said, name, frame } of mark.log) {
-      const about = name && kind === "fix" ? ` (${name}${isSong ? frame !== null ? `, from ${clock(frame / 1000)}` : "" : frame ? `, frame ${frame}` : ""})` : "";
+      const about = name && kind === "fix" ? ` (${name}${isSong ? frame !== null ? `, from ${(isFilm ? exact : clock)(frame / 1000)}` : "" : frame ? `, frame ${frame}` : ""})` : "";
       row.append(element("div", `${day(at)} · ${who === "user" ? `You: still wrong${said ? `. ${said}` : ""}` : byAgent(who, said)}${about}`, who === "user" ? "check-line" : "check-line by-agent"));
     }
 
-    const both = element("div", "", isSong ? "compare songs" : "compare");
+    const both = element("div", "", isFilm ? "compare films" : isSong ? "compare songs" : "compare");
     const old = element("figure");
     old.append(element("figcaption", "Before", "info"));
     if (mark.picture) {
       const image = element("img");
       image.src = mark.picture;
-      image.alt = isSong ? "The song with your part" : "The spot, without and with your line";
+      image.alt = isFilm ? "The picture you marked, with the one before and after" : isSong ? "The song with your part" : "The spot, without and with your line";
       if (isSong) {
         old.append(image);
       } else {
@@ -205,7 +241,7 @@ export function makeChecks({ post, load, openLarge, said }) {
     }
     if (isSong) {
       const clip = { key: `mark/${mark.id}`, source: mark.sound, small: null, state: null, name: `Mark ${mark.number}: ${mark.name}` };
-      old.append(mark.sound ? playButton("▶ Play what you marked", () => play(clip, 0)) : element("p", "There is no sound of it."));
+      old.append(mark.sound ? playButton(isFilm ? "▶ Hear it with half a second around it" : "▶ Play what you marked", () => play(clip, 0)) : element("p", "There is no sound of it."));
     }
     both.append(old);
     if (mark.answer) {
@@ -215,7 +251,7 @@ export function makeChecks({ post, load, openLarge, said }) {
       now.append(note, place);
       if (mark.answer.item) {
         note.textContent = "Loading…";
-        now.append(element("div", mark.answer.item.name, "info"));
+        if (!isFilm) now.append(element("div", mark.answer.item.name, "info"));
       }
       both.append(now);
       drawNow(mark, place, note);

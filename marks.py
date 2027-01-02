@@ -1,4 +1,4 @@
-"""Marks: spots he draws on a picture, or parts of a song, each with his own words.
+"""Marks: spots he draws on a picture, parts of a song or moments in a film, each with his own words.
 
 A mark belongs to a file name and to exactly the version he saw (`version` is the fingerprint the page shows), never to
 a newer one. Until he sends it with a verdict or a comment it is a draft, like typed text. Then it is open until he
@@ -7,6 +7,9 @@ His browser also makes the pictures for the agents: it shows what he saw, and th
 
 A part of a song is kept like a spot on a very flat picture: its width is the length of the song in milliseconds, and
 the two points are where the part begins and ends. `frame` in the log is then also a time in milliseconds.
+
+A moment in a film with SFX is kept the same way. `file` says which version of the sound he watched, and `frame` is the
+picture that was on his screen. Each version is a film of its own, so an agent names one like "jump_v2/B.mp4".
 """
 
 import base64
@@ -19,6 +22,8 @@ import struct
 import time
 import zlib
 
+import hearing
+import library
 from closing import Closing
 from review import Refused
 
@@ -31,6 +36,7 @@ LARGEST_SIDE = 4096
 LARGEST_SOUND = 6_000_000
 LONGEST_PART = 30_000  # Milliseconds
 LONGEST_SONG = 3_600_000
+TIMED = {"music": 100, "effects": 1}  # Marked by time: the shortest part in milliseconds. For a film, one picture is enough
 VERDICTS = ("fixed", "wrong")
 PICTURE_NAME = re.compile(r"[0-9a-f]{32}\.(png|wav)")
 KEY = re.compile(r"[0-9a-f]{32}")
@@ -135,7 +141,7 @@ class Marks:
 
     def content_of(self, item):
         """Tells pictures apart by what is in them: saved again, copied or with a new .aseprite beside it, it is still the same one."""
-        path = next((path for path in item["_"]["paths"] if path.name == item["file"]), None)
+        path = next((path for path in item["_"]["paths"] if path.name == item.get("file")), None)  # None for films: all versions count
         if path is None:
             return item["token"]
         key = (str(path), item["_"]["files"][path.name])
@@ -181,9 +187,9 @@ class Marks:
             raise Refused("This mark can't be read.")
         if not isinstance(words, str) or len(words) > LONGEST_WORDS:
             raise Refused(f"At most {LONGEST_WORDS} characters fit to a mark.")
-        if area not in ("art", "music"):
+        if area not in library.FIND:
             raise Refused("This mark can't be read.")
-        whole_number(width, 1, LONGEST_SONG if area == "music" else 100_000)
+        whole_number(width, 1, LONGEST_SONG if area in TIMED else 100_000)
         whole_number(height, 1, 100_000)
         whole_number(frames, 0, 100_000)
         whole_number(frame, min(frames, 1), frames)
@@ -193,9 +199,11 @@ class Marks:
         for x, y in points:
             whole_number(x, 0, width)
             whole_number(y, 0, height)
-        if area == "music" and (len(points) != 2 or not 100 <= points[1][0] - points[0][0] <= LONGEST_PART):
+        if area in TIMED and (len(points) != 2 or not TIMED[area] <= points[1][0] - points[0][0] <= LONGEST_PART):
             raise Refused(f"A part can be {LONGEST_PART // 1000} seconds long.")
         seen = self.find_item(area, name, version)
+        if area == "effects" and (not frames or seen and file not in seen["files"]):
+            raise Refused("This mark can't be read.")
         content = self.content_of(seen) if seen else None
         old = []
         try:
@@ -212,7 +220,7 @@ class Marks:
                 if json.loads(known["points"]) != points:  # What was cut out before shows another place
                     db.execute("UPDATE marks SET spot = NULL, sound = NULL WHERE id = ?", (known["id"],))
                     old += [known["spot"], known["sound"]]
-                db.execute("UPDATE marks SET points = ?, words = ? WHERE id = ?", (json.dumps(points), words, known["id"]))
+                db.execute("UPDATE marks SET points = ?, frame = ?, words = ? WHERE id = ?", (json.dumps(points), frame, words, known["id"]))
                 return known["number"]
             if db.execute("SELECT 1 FROM pieces WHERE area = ? AND name = ?", (area, name)).fetchone() is None:
                 raise Refused("This file is gone. Reload the page.")
@@ -266,7 +274,7 @@ class Marks:
                     db.execute("UPDATE marks SET spot = ? WHERE id = ?", (names[0], row["id"]))
                     old.append(row["spot"])
                 if names[2]:
-                    if row["entry"] is not None or row["area"] != "music":
+                    if row["entry"] is not None or row["area"] not in TIMED:
                         raise Refused("This mark can't get a sound.")
                     db.execute("UPDATE marks SET sound = ? WHERE id = ?", (names[2], row["id"]))
                     old.append(row["sound"])
@@ -299,7 +307,7 @@ class Marks:
     def about(self, db, entry):
         """What he marked with one entry, for the history."""
         logs = self.logs(db)
-        return [{key: row[key] for key in ("number", "area", "name", "frame", "frames", "words")} | {"points": json.loads(row["points"]) if row["area"] == "music" else None}
+        return [{key: row[key] for key in ("number", "area", "name", "file", "frame", "frames", "words")} | {"points": json.loads(row["points"]) if row["area"] in TIMED else None}
                 | {"sound": row["sound"] and f"/mark/{row['sound']}.wav", "picture": row["spot"] and f"/mark/{row['spot']}.png", "log": logs.get(row["id"], [])}
                 for row in db.execute("SELECT * FROM marks WHERE entry = ? ORDER BY name, number", (entry,))]
 
@@ -358,12 +366,73 @@ class Marks:
         with self.store.change(revision=False) as db:
             area = self.get(db, mark)["area"]
             db.execute("INSERT INTO mark_log (mark, at, who, kind, words, name, frame) VALUES (?, ?, ?, 'fix', ?, ?, ?)", (mark, time.time(), who, words, name, frame))
+        if area == "effects":
+            return name is None or self.find_film(name, self.items()) is not None
         return name is None or any(topic["area"] == area and item["name"] == name for topic, _, item in self.items())
 
+    # ---------- Films ----------
+
+    @staticmethod
+    def find_film(name, items):
+        """(item, version) for a name like "jump_v2/B.mp4", or None."""
+        folder, _, file = name.rpartition("/")
+        return next(((item, version) for topic, _, item in items if topic["area"] == "effects" and item["name"] == folder
+                     for version in item["versions"] if f"{version['name']}{library.FILM_TYPE}" == file), None)
+
+    def newer_films(self, mark, topic, items):
+        """The newest round of his topic, if he hasn't marked this very one."""
+        pieces = [(part["number"], item) for of, part, item in items if of["area"] == "effects" and of["id"] == topic]
+        newest = max(pieces, key=lambda piece: piece[0])[1] if pieces else None
+        return newest if newest and not self.is_same(mark, newest) else None
+
+    def name_film(self, number, text):
+        """What an agent typed after --file, as the whole name of one film. He must never have to guess which one is meant."""
+        mark, items = next((mark for mark in self.overview() if mark["id"] == number), None), self.items()
+        newest = mark and self.newer_films(mark, mark["topic"], items)
+        names = lambda item: " or ".join(f"{item['name']}/{version['name']}" for version in item["versions"])
+        if text is None:
+            if newest and len(newest["versions"]) > 1:
+                raise Refused(f"Say which film shows it: --file {names(newest)}")
+            return newest and f"{newest['name']}/{newest['versions'][0]['name']}{library.FILM_TYPE}"
+        *_, folder, film = ["", *text.split("/")]
+        if not folder and newest is None:
+            raise Refused("There is no newer round of it yet. Name the film with its folder, such as --file jump_v2/B")
+        item = next((item for topic, _, item in items if topic["area"] == "effects" and item["name"] == folder), None) if folder else newest
+        if item is None:
+            return f"{folder}/{film}{library.FILM_TYPE}"  # It comes with the next sync
+        version = next((version["name"] for version in item["versions"] if version["name"].casefold() == film.casefold()), None)
+        if version is None:
+            raise Refused(f"There is no film {film[:60]!r} in {item['name']}. Say which one shows it: --file {names(item)}")
+        return f"{item['name']}/{version}{library.FILM_TYPE}"
+
+    def film_answer(self, mark, said, topic, items):
+        """Which film he can compare his moment with. Only one an agent named, or the only one of a newer round."""
+        name = said and said["name"]
+        newest = self.newer_films(mark, topic, items)
+        if not name and newest and len(newest["versions"]) == 1:
+            name = f"{newest['name']}/{newest['versions'][0]['name']}{library.FILM_TYPE}"
+        if not name:
+            return {"item": None, "frame": None, "same": False, "missing": None} if said else None
+        found = self.find_film(name, items)
+        if found is None:
+            return {"item": None, "frame": None, "same": False, "missing": name}
+        item, version = found
+        return {"item": item, "frame": said and said["frame"], "same": True, "missing": None, "film": {"name": name, "address": version["address"]}}
+
+    def nearest_sound(self, mark):
+        """Measures where the nearest sound starts, in milliseconds from his mark. See hearing.nearest."""
+        start = mark["points"][0][0]
+        try:
+            levels = hearing.loudness((self.folder / f"{mark['sound']}.wav").read_bytes())
+        except FileNotFoundError:
+            return None
+        before = min(start, hearing.NEAR)  # So much of the cut-out is in front of the mark
+        return hearing.nearest(levels[:before + hearing.NEAR], before)
+
     def items(self):
-        """Every picture and song that is there now: (topic, round, item)."""
+        """Every picture, song and round of films that is there now: (topic, round, item)."""
         lists = self.store.review.lists()
-        return [(topic, part, item) for area in ("art", "music") for topic in lists[area] for part in topic["rounds"] for item in part["pieces"]]
+        return [(topic, part, item) for area in library.FIND for topic in lists[area] for part in topic["rounds"] for item in part["pieces"]]
 
     def find_item(self, area, name, version):
         return next((item for topic, _, item in self.items() if topic["area"] == area and item["name"] == name and item["token"] == version), None)
@@ -380,6 +449,8 @@ class Marks:
 
         items, place = [(topic, part, item) for topic, part, item in items if topic["area"] == mark["area"]], topics.get((mark["area"], mark["name"]))
         said = next((line for line in reversed(log) if line["kind"] == "fix" and line["id"] > since), None)
+        if mark["area"] == "effects":
+            return self.film_answer(mark, said, place and place["topic"], items)
         found, frame = None, None
         if said and said["name"]:
             named = [item for _, _, item in items if item["name"] == said["name"]]
@@ -430,9 +501,9 @@ class Marks:
             answer = mark["answer"]
             item = answer and answer["item"]
             sides = [[point[side] for point in mark["points"]] for side in (0, 1)]
-            shown.append({**{key: mark[key] for key in ("id", "number", "area", "name", "topic", "round", "frame", "frames", "width", "height", "words", "said", "log", "current")},
+            shown.append({**{key: mark[key] for key in ("id", "number", "area", "name", "file", "topic", "round", "frame", "frames", "width", "height", "words", "said", "log", "current")},
                           "box": [min(sides[0]), min(sides[1]), max(sides[0]), max(sides[1])], "picture": mark["spot"] and f"/mark/{mark['spot']}.png", "sound": mark["sound"] and f"/mark/{mark['sound']}.wav",
-                          "answer": answer and {"frame": answer["frame"], "same": answer["same"], "missing": answer["missing"],
+                          "answer": answer and {"frame": answer["frame"], "same": answer["same"], "missing": answer["missing"], **({"film": answer["film"]} if "film" in answer else {}),
                                                 "item": item and {key: item.get(key) for key in ("name", "folder", "token", "preview", "small", "wave")}}})
         return shown
 

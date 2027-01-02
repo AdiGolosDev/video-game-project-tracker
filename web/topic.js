@@ -218,12 +218,12 @@ export function makeTopic(area, tools) {
   }
 
   // The marks that go along with what he says now
-  const unsentMarks = () => area !== "effects" && round ? marks.unsent(area, scope === "file" ? [item.name] : round.pieces.map(piece => piece.name)) : [];
+  const unsentMarks = () => round ? marks.unsent(area, scope === "file" ? [item.name] : round.pieces.map(piece => piece.name)) : [];
 
   function drawMarks() {
-    if (area === "effects" || !round) return;
+    if (!round) return;
     const row = find(".marks");
-    markSpot.hidden = !item.preview;
+    markSpot.hidden = !item.preview && !film;
     const mine = unsentMarks();
     const older = mine.filter(mark => !round.pieces.some(piece => piece.name === mark.name && piece.token === mark.version)).length;
     const open = marksOf(topic);
@@ -240,9 +240,14 @@ export function makeTopic(area, tools) {
     drawSaved();
   }
   const markSpot = find(".mark-spot");
-  markSpot.hidden = area === "effects";
-  if (area === "music") markSpot.textContent = "Mark a part";
-  markSpot.onclick = () => { if (area === "music") tools.part().open(topic.name, item); else tools.large().open(item.key, true); };
+  if (area !== "art") markSpot.textContent = film ? "Mark a moment" : "Mark a part";
+  markSpot.onclick = () => {
+    if (area === "art") return tools.large().open(item.key, true);
+    if (!film) return tools.part().open(topic.name, item);
+    film.pause();
+    if (player.playing) pause();
+    if (film.watched()) tools.part().open(topic.name, item, film.watched());
+  };
   find(".check-marks").onclick = () => {
     check = showCheck(topic, marksOf(topic), { post, load, openLarge: (key, frame) => tools.large().open(key, false, frame) });
   };
