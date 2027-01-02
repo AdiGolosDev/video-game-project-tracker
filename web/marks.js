@@ -1,6 +1,7 @@
 // Marks: spots he draws on a picture, or parts of a song. This file keeps them, draws them and makes the pictures for the agents.
 // large.js and part.js are the views he marks in. A mark is saved like typed text: first on this device, then on the server.
 import { openGif } from "/gif.js";
+import { colour } from "/icons.js";
 import { openSong } from "/player.js";
 import { asText as soundAsText, pictureOf, wavOf } from "/sound.js";
 
@@ -12,7 +13,6 @@ const MARGIN = 0.5; // So much around the spot, compared to its size
 const LEAST_MARGIN = 16;
 const LONGEST_SIDE = 4096;
 const WIDE = 3; // A strip that is this much wider than high says nothing as a whole
-const LINE = "#ffd21f";
 const EDGE = "#000";
 
 const local = key => `mark/${key}`;
@@ -63,8 +63,8 @@ export function drawMark(context, { points, number }, { x, y, zoom }, { unit = 1
   for (const [px, py] of points) context.lineTo(x + px * zoom, y + py * zoom);
   if (!open) context.closePath();
   context.lineJoin = context.lineCap = "round";
-  for (const [colour, thick] of [[EDGE, strong ? 7 : 5], [LINE, strong ? 3.5 : 2]]) {
-    context.strokeStyle = colour;
+  for (const [line, thick] of [[EDGE, strong ? 7 : 5], [colour("mark"), strong ? 3.5 : 2]]) {
+    context.strokeStyle = line;
     context.lineWidth = thick * unit;
     context.stroke();
   }
@@ -74,7 +74,7 @@ export function drawMark(context, { points, number }, { x, y, zoom }, { unit = 1
   const [labelX, labelY] = label;
   context.beginPath();
   context.arc(labelX, labelY, 11 * unit, 0, 7);
-  context.fillStyle = LINE;
+  context.fillStyle = colour("mark");
   context.fill();
   context.strokeStyle = EDGE;
   context.lineWidth = 2 * unit;

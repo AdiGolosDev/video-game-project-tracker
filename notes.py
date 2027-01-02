@@ -219,6 +219,26 @@ class Notes:
             temporary.replace(self.photos / name)
         return name
 
+    def edit_all(self, plan, trial):
+        """plan: [{"note": 12, "area": "SFX", "title": "..."}, {"from_area": "Old name", "area": "Music"}]. In the history it is an import, not him."""
+        lines = []
+        with self.store.change(keep=not trial, revision=False) as db:
+            for entry in plan:
+                changes = {key: entry[key] for key in ("area", "title") if key in entry}
+                if "note" in entry:
+                    numbers = [entry["note"]]
+                else:
+                    numbers = [row["id"] for row in db.execute("SELECT id FROM notes WHERE area = ? ORDER BY id", (entry["from_area"],))]
+                for number in numbers:
+                    row = db.execute("SELECT * FROM notes WHERE id = ?", (number,)).fetchone()
+                    if row is None:
+                        raise Refused(f"There is no entry {number}. Nothing was changed.")
+                    new = {key: value for key, value in changes.items() if row[key] != value}
+                    if new:
+                        self.change_in(db, number, new, "import")
+                        lines.append(f"#{number} {row['title']}: " + ", ".join(f"{key} {row[key]!r} -> {value!r}" for key, value in new.items()))
+        return [*(lines or ["Nothing to change."]), "This was only a trial. Nothing was changed." if trial else "Saved."]
+
     def import_all(self, entries, trial):
         """Fills in entries from a list: [{key, kind, title, ...}]. A milestone is given by its key, a topic as "area/name".
         Entries that are already there stay as they are. Only with "update" they get a new text, or a task becomes a phase.

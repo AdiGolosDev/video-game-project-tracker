@@ -35,6 +35,10 @@ PAGE = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
     "/errors.js": ("errors.js", "text/javascript"),
+    "/icons.js": ("icons.js", "text/javascript"),
+    "/rows.js": ("rows.js", "text/javascript"),
+    "/library.js": ("library.js", "text/javascript"),
+    "/topic.js": ("topic.js", "text/javascript"),
     "/zoom.js": ("zoom.js", "text/javascript"),
     "/gif.js": ("gif.js", "text/javascript"),
     "/marks.js": ("marks.js", "text/javascript"),
@@ -88,6 +92,21 @@ LOCKED_SECONDS = 15 * 60
 SHOWN_ROOTS = [f"{library.ROOTS[area]}/{folder}" for area, folders in library.SHOWN.items() for folder in folders]
 
 
+# The colours a theme can change. What they are for stands in web/style.css
+COLOURS = ("page", "panel", "card", "hover", "soft", "line", "rule", "quiet", "text", "dim", "main", "main-hover", "on-main", "chosen", "on-chosen",
+           "wait", "need", "good", "again", "no", "mark", "on-mark", "checks-1", "checks-2", "error")
+
+
+def theme_css(theme):
+    """The [theme] of the settings as CSS. Only known names with plain colours get into the page. One mistake, and the neutral colours stay."""
+    if not theme:
+        return ""
+    if not isinstance(theme, dict) or not all(name in COLOURS and isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value) for name, value in theme.items()):
+        print(f"The theme in the settings is not used: it may only have these names, each with a colour like #1a2b3c: {', '.join(COLOURS)}", file=sys.stderr, flush=True)
+        return ""
+    return ":root { " + " ".join(f"--{name}: {value};" for name, value in theme.items()) + " }\n"
+
+
 def is_own_address(address):
     """Only an address of this computer can be used to open a socket here."""
     with socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET) as probe:
@@ -114,6 +133,7 @@ class TrackerServer(ThreadingHTTPServer):
         self.settings = settings
         self.store = store
         self.networks = [ipaddress.ip_network(network) for network in settings["networks"]]
+        self.theme = theme_css(settings.get("theme")).encode()
         self.failures = {}  # address -> times of wrong passwords
         self.failures_lock = threading.Lock()
         super().__init__((settings["listen"], settings["port"]), Handler)
@@ -188,6 +208,8 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(address.path)
         if path in OPEN_PAGE:
             self.send_page(*OPEN_PAGE[path])
+        elif path == "/theme.css":
+            self.reply_cached(self.server.theme, "text/css; charset=utf-8")
         elif not self.logged_in():
             if path == "/":
                 self.send_page(*OPEN_PAGE["/login"])
@@ -268,6 +290,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply_json(404, {"error": "Not found"})
                 return
             values = {key: data[key] for key in needed} | {key: data[key] for key in optional if key in data}
+            # A note that waited on a phone can still have the old name of an area
+            renamed = self.server.settings["old_areas"]
+            for place_of_area in (values, values.get("changes")):
+                if self.path in NOTE_ACTIONS and isinstance(place_of_area, dict) and isinstance(place_of_area.get("area"), str):
+                    place_of_area["area"] = renamed.get(place_of_area["area"], place_of_area["area"])
         except (ValueError, KeyError, TypeError):
             self.reply_json(400, {"error": "This request is incomplete."})
             return

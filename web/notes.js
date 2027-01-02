@@ -2,6 +2,7 @@
 // which does the loading and the requests. New notes go through outbox.js. home.js uses the small helpers too.
 import { day, openSheet } from "/dialogs.js";
 import { addNote, dropNote, waitingNotes } from "/outbox.js";
+import { makeRow, openRow } from "/rows.js";
 
 const $ = selector => document.querySelector(selector);
 const PHOTO_SIDE = 1600; // The longest side of a saved photo
@@ -13,7 +14,6 @@ export const STATES = { todo: "to do" };
 const KINDS = { task: "Task", idea: "Idea", question: "Question", decision: "Decision", milestone: "Milestone", phase: "Phase" };
 const RANK = Object.keys(PRIORITIES);
 
-export const toReviewText = number => `${number} ${number === 1 ? "thing" : "things"} to review`;
 export const byPosition = (a, b) => (a.position ?? Infinity) - (b.position ?? Infinity);
 const byPriority = (a, b) => RANK.indexOf(a.priority) - RANK.indexOf(b.priority) || byPosition(a, b) || b.created - a.created;
 const byAge = (a, b) => b.created - a.created || byPosition(a, b);
@@ -99,6 +99,18 @@ async function shrink(file) {
     blob => blob ? resolve(blob) : reject(new Error("No picture")), "image/jpeg", PHOTO_QUALITY));
 }
 
+// Opens the whole photo in a tab of its own
+function photoLink(address) {
+  const link = element("a");
+  const image = element("img");
+  image.src = link.href = address;
+  image.alt = "Photo";
+  link.target = "_blank";
+  link.rel = "noopener";
+  link.append(image);
+  return link;
+}
+
 // The previews, "Add photo" and the remove buttons of a dialog. photos: [{ address, name? , blob? }]
 // `changed` is called when photos are added or removed, and when shrinking starts or ends.
 function makePhotos(root, photos, say, changed) {
@@ -109,14 +121,7 @@ function makePhotos(root, photos, say, changed) {
   function draw() {
     box.replaceChildren(...photos.map(photo => {
       const tile = element("div", "", "photo");
-      const link = element("a");
-      const image = element("img");
-      image.src = link.href = photo.address;
-      image.alt = "Photo";
-      link.target = "_blank";
-      link.rel = "noopener";
-      link.append(image);
-      tile.append(link, button("Remove", () => {
+      tile.append(photoLink(photo.address), button("Remove", () => {
         photos.splice(photos.indexOf(photo), 1);
         draw();
         changed();
@@ -153,17 +158,16 @@ function makePhotos(root, photos, say, changed) {
 const release = photos => { for (const photo of photos) if (photo.blob) URL.revokeObjectURL(photo.address); };
 
 // tools: what app.js does for the pages
-export function makeNotes({ get, post, upload, load, sendWaiting, showError, showUndo, showMessage, topicName, placeOf, showTopic, showReview, showMarks }) {
+export function makeNotes({ get, post, upload, load, sendWaiting, showError, showUndo, showMessage, topicName, placeOf, showTopic, showMark, insideOf, drawInside }) {
   let notes = [];
   let areas = [];
   let belongs = {}; // note id -> what belongs to it, and how it was closed
-  const cards = new Map(); // note id -> card
+  const rows = new Map(); // note id -> its row
   const titleOf = id => notes.find(note => note.id === id)?.title;
 
   async function change(note, changes, after) {
-    const { unseen = [], cleans = [0, 0] } = belongs[note.id] ?? {};
+    const { cleans = [0, 0] } = belongs[note.id] ?? {};
     const closes = changes.state === "done" && note.state !== "done";
-    if (closes && unseen.length && !confirm(`You haven't judged this yet:\n${unseen.map(text => `- ${text}`).join("\n")}\n\nClose “${note.title}” anyway? You can open it again later.`)) return;
     const { id } = await post("/api/note/change", { number: note.id, changes });
     after?.();
     showError("");
@@ -197,55 +201,67 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
 
   // ---------- One entry ----------
 
-  // Cards are kept and updated, not rebuilt, so a refresh never eats a typed answer.
-  function makeCard() {
-    const card = element("article", "", "card note");
-    const opener = button("", () => openNote(note.id), "open");
-    const title = element("span", "", "name");
-    const meta = element("span", "", "info");
-    const text = element("span", "", "excerpt");
-    const need = element("div", "", "need");
-    const said = element("div", "", "said");
+  const canTick = (note, place) => ["task", "phase"].includes(note.kind) && ["waiting", "doing", ...RANK].includes(place);
+  const signOf = note => ({ question: "question", idea: "ideas" })[note.kind] ?? "tasks";
+
+  // Rows are kept and updated, not rebuilt, so a refresh never eats a typed answer.
+  function makeNote(id, sign, ticks) {
+    const row = makeRow(`note/${id}`, sign, ticks ? () => act({ state: "done" }) : null);
+    const inside = element("div", "", "inside"); // What was made for it
+    const text = element("p", "", "said");
+    const photos = element("div", "", "photos");
+    const said = element("p", "", "said info");
+    const ask = element("div", "", "ask");
     const form = element("form", "", "answering");
     const field = element("textarea");
-    const save = element("button", "Save", "primary");
-    const actions = element("div", "", "row");
+    const actions = element("div", "", "row actions");
+    const edit = button("Edit", () => openNote(id), "quiet");
     let note = null;
     let shown = null; // Which buttons were made
-    let place = null; // The list the card is in
+    let place = null; // The list the row is in
+    let start = ""; // What the field held before he typed
     let busy = false;
 
-    opener.append(title, meta, text);
     field.maxLength = 20000;
-    form.hidden = true;
-    form.append(field, save);
-    card.append(opener, need, said, form, actions);
+    ask.hidden = true;
+    ask.setAttribute("role", "alert");
+    form.append(field, actions);
+    row.body.append(inside, text, photos, said, ask, form, edit);
 
-    // Only a question needs words: "Send back" may be saved with an empty box
+    const typed = () => field.value !== start;
+
+    // Only a question needs words
     function drawBusy() {
-      for (const other of actions.children) other.disabled = busy;
-      save.disabled = busy || note.kind === "question" && !field.value.trim();
+      for (const other of actions.children) other.disabled = busy || other.type === "submit" && note.kind === "question" && !field.value.trim();
+      if (ticks) row.side.disabled = busy;
     }
 
-    function toggleForm(start) {
-      form.hidden = !form.hidden;
-      if (form.hidden) return;
-      if (!field.value) field.value = start;
-      drawBusy();
-      field.focus();
+    // What he hasn't judged is named once before it closes
+    function askFirst(unseen, changes) {
+      ask.replaceChildren(element("p", `You haven't judged this yet: ${unseen.join("; ")}. Close it anyway? You can open it again later.`));
+      const choice = element("div", "", "row");
+      choice.append(button("Not now", () => { ask.hidden = true; }), button("Close it anyway", () => act(changes, true), "primary"));
+      ask.append(choice);
+      ask.hidden = false;
+      openRow(`note/${id}`);
+      ask.scrollIntoView({ block: "nearest" });
     }
 
-    function closeForm() {
-      form.hidden = true;
-      field.value = "";
-    }
-
-    async function act(changes, after) {
+    async function act(changes, sure = false) {
       if (busy) return;
+      const unseen = belongs[id]?.unseen ?? [];
+      if (changes.state === "done" && !sure) {
+        if (unseen.length) return askFirst(unseen, changes);
+        if (note.kind === "phase" && !signedOff(note.title)) return;
+      }
+      const written = !field.hidden && typed() && field.value.trim() ? { answer: field.value } : null;
       busy = true;
       drawBusy();
       try {
-        await change(note, changes, after);
+        await change(note, { ...written, ...changes }, () => {
+          ask.hidden = true;
+          field.value = start = "";
+        });
       } catch (problem) {
         showError(`Not done: ${problem.message}`);
       } finally {
@@ -257,30 +273,26 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     field.oninput = drawBusy;
     form.onsubmit = event => {
       event.preventDefault();
-      const written = field.value.trim() ? { answer: field.value } : null;
-      if (note.kind !== "question") act({ ...written, state: note.kind === "phase" ? "doing" : "todo" }, closeForm);
-      else if (written) act({ ...written, state: "answered" }, closeForm);
+      if (note.kind === "question") act({ answer: field.value, state: "answered" });
+      else act({ state: "done" });
     };
 
-    const to = (label, changes) => button(label, () => act(changes));
-    function makeActions(place) {
+    const to = (label, changes, kind) => button(label, () => act(changes), kind);
+    function submit(label) {
+      const made = element("button", label, "primary");
+      made.type = "submit";
+      return made;
+    }
+    function makeActions() {
       const { kind } = note;
-      if ((place === "waiting" || place === "questions") && kind === "question") {
-        // It starts with what was saved while the question stayed open
-        return [button("Answer", () => toggleForm(note.answer ?? ""))];
-      }
       if (kind === "milestone") return [];
-      if (place === "waiting") {
-        return [button("Done", () => {
-          const written = field.value.trim() ? { answer: field.value } : null;
-          if (kind !== "phase" || signedOff(note.title)) act({ ...written, state: "done" }, closeForm);
-        }), button("Send back", () => toggleForm(""))];
-      }
-      if (place === "doing") return [to("Done", { state: "done" }), to("Back to to-do", { state: "todo" })];
-      if (RANK.includes(place)) return [to("Start", { state: "doing" }), to("Done", { state: "done" })];
-      if (place === "proposed") return [to("Yes", { state: "open" }), to("Make it a task", { kind: "task" }), to("No", { state: "dropped" })];
-      if (place === "open") return [to("Make it a task", { kind: "task" }), to("Drop", { state: "dropped" })];
-      if (place === "done" && kind === "task") return [button("Open again", () => reopen(note.id))];
+      if ((place === "waiting" || place === "questions") && kind === "question") return [submit("Save my answer")];
+      if (place === "waiting") return [to("Not yet", { state: kind === "phase" ? "doing" : "todo" }), submit("Yes, done")];
+      if (place === "doing") return [to("Back to to-do", { state: "todo" }), to("Done", { state: "done" }, "primary")];
+      if (RANK.includes(place)) return [to("Start", { state: "doing" }), to("Done", { state: "done" }, "primary")];
+      if (place === "proposed") return [to("No", { state: "dropped" }), to("Make it a task", { kind: "task" }), to("Yes", { state: "open" }, "primary")];
+      if (place === "open") return [to("Drop", { state: "dropped" }), to("Make it a task", { kind: "task" }, "primary")];
+      if (place === "done" && kind === "task") return [button("Open again", () => reopen(id))];
       if (place === "dropped") return [to("Bring back", { state: kind === "task" ? "todo" : "open" })];
       return [];
     }
@@ -288,44 +300,66 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     function update(newNote, newPlace) {
       note = newNote;
       place = newPlace;
+      const open = ["waiting", "doing", "questions", ...RANK].includes(place);
+      const question = note.kind === "question";
+      const byNeed = place === "waiting" && note.need && !question;
       const finished = (place === "done" || place === "dropped") && note.finished;
-      title.textContent = note.title;
-      meta.textContent = [
-        note.area,
-        note.kind === "task" && PRIORITIES[note.priority],
-        note.kind === "question" && "question",
-        note.kind === "milestone" && "milestone",
-        note.kind === "phase" && "phase",
-        note.milestone !== null && titleOf(note.milestone),
-        note.idea_of && (note.idea_of === "user" ? "your idea" : "idea of an agent"),
-        finished && day(note.finished),
-        finished && note.finished_by && (note.finished_by === "import" ? "from your old notes" : `by ${who(note.finished_by)}`),
-      ].filter(Boolean).join(" · ");
-      text.textContent = note.text;
-      text.hidden = !note.text;
-      need.textContent = note.need ?? "";
-      need.hidden = place !== "waiting" || !note.need;
-      const answer = note.answer && `${["task", "phase"].includes(note.kind) ? "You said" : "Answer"}: ${note.answer}`;
-      said.textContent = [answer, place === "done" && closedText(note.id)].filter(Boolean).join("\n");
-      said.hidden = !said.textContent;
+      const { rate = [], check = [] } = open ? insideOf(belongs[id]) : {};
+      const isOpen = row.set({
+        label: !open ? "" : question ? "Answer:" : "To do:",
+        text: byNeed ? note.need : note.title,
+        sub: [
+          byNeed && note.title,
+          rate.length && `${rate.length} ${rate.length === 1 ? "round" : "rounds"} to rate`,
+          check.length && `${check.length} ${check.length === 1 ? "mark" : "marks"} to check`,
+          !byNeed && note.area,
+          !byNeed && note.milestone !== null && titleOf(note.milestone),
+          note.kind === "idea" && note.idea_of && (note.idea_of === "user" ? "your idea" : "idea of an agent"),
+          finished && day(note.finished),
+          finished && note.finished_by && (note.finished_by === "import" ? "from your old notes" : `by ${who(note.finished_by)}`),
+        ].filter(Boolean).join(" · "),
+      });
       const wanted = `${place} ${note.kind}`;
       if (shown !== wanted) {
         shown = wanted;
-        const label = note.kind === "question" ? "Your answer" : "What should they know?";
+        const needsWords = place === "waiting" && note.kind !== "milestone" || place === "questions";
+        const label = question ? "Your answer" : "Anything they should know? You can leave it empty";
+        field.hidden = !needsWords;
         field.placeholder = label;
         field.setAttribute("aria-label", label);
-        // "What should they know?" belongs to a waiting card only
-        if (note.kind !== "question" && place !== "waiting") form.hidden = true;
-        actions.replaceChildren(...makeActions(place));
+        ask.hidden = true;
+        actions.replaceChildren(...makeActions());
       }
+      // A question that stayed open begins with what was saved
+      const saved = question ? note.answer ?? "" : "";
+      if (!typed() && start !== saved) field.value = start = saved;
       drawBusy();
+      if (!isOpen) return;
+      drawInside(inside, `note/${id}`, open ? belongs[id] : null);
+      text.textContent = note.text;
+      text.hidden = !note.text;
+      const names = note.photos.join();
+      if (photos.dataset.names !== names) {
+        photos.dataset.names = names;
+        photos.replaceChildren(...note.photos.map(name => photoLink(`/photo/${name}`)));
+      }
+      const answer = note.answer && !(question && !field.hidden) && `${question ? "Answer" : "You said"}: ${note.answer}`;
+      said.textContent = [answer, place === "done" && closedText(id)].filter(Boolean).join("\n");
+      said.hidden = !said.textContent;
     }
 
-    return {
-      element: card, update,
-      place: () => place,
-      typing: () => !form.hidden && (document.activeElement === field || field.value !== ""),
-    };
+    return { element: row.root, update, ticks, sign, place: () => place, typing: () => !field.hidden && (document.activeElement === field || typed()) };
+  }
+
+  // The rows of these notes, for a list
+  function rowsFor(list, place) {
+    return list.map(note => {
+      const [sign, ticks] = [signOf(note), canTick(note, place)];
+      let row = rows.get(note.id);
+      if (!row || (row.ticks !== ticks || row.sign !== sign) && !row.typing()) rows.set(note.id, row = makeNote(note.id, sign, ticks));
+      row.update(note, place);
+      return row.element;
+    });
   }
 
   // ---------- The two pages ----------
@@ -343,15 +377,13 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     search.type = "search";
     search.placeholder = "Search";
     search.setAttribute("aria-label", "Search");
-    search.oninput = () => draw(page.name, page.toReview);
+    search.oninput = () => draw(page.name);
     root.append(unsent, chips, search);
     for (const { key, title, fold, groups } of sections) {
       const box = element(fold ? "details" : "section");
       const count = element("span", "", "count");
       const heading = element(fold ? "summary" : "h2", title);
       heading.append(count);
-      // This one shows its number in brackets
-      const number = key === "questions" ? size => `(${size})` : size => size || "";
       box.append(heading);
       const lists = (groups ?? [[key]]).map(([place, label]) => {
         const group = element("div");
@@ -361,7 +393,7 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
         box.append(group);
         return { place, group, list };
       });
-      page.parts[key] = { box, count, number, lists };
+      page.parts[key] = { box, count, lists };
       root.append(box);
     }
     root.append(empty);
@@ -404,9 +436,9 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
 
   pages.tasks = makePage($("#page-tasks"), [
     { key: "waiting", title: "Waiting for you" },
-    { key: "doing", title: "Doing" },
+    { key: "doing", title: "In work" },
     { key: "todo", title: "To do", groups: Object.entries(PRIORITIES) },
-    { key: "questions", title: "Open questions", fold: true },
+    { key: "questions", title: "Questions for you, when you have time" },
     { key: "done", title: "Done", fold: true },
     { key: "dropped", title: "Dropped", fold: true },
   ]);
@@ -415,9 +447,6 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     { key: "open", title: "Open" },
     { key: "dropped", title: "Dropped", fold: true },
   ]);
-  const reviewLine = button("", showReview, "review-line");
-  pages.tasks.parts.waiting.box.append(reviewLine);
-
   // What waits for him, in the order the tasks page and Home show it
   const waiting = () => notes.filter(isWaiting).sort((a, b) => (a.kind === "question") - (b.kind === "question") || byPriority(a, b));
 
@@ -443,73 +472,49 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     };
   }
 
-  // Draws "tasks" or "ideas". toReview: how many topics wait for a verdict.
-  function draw(name, toReview) {
+  // Draws "tasks" or "ideas"
+  function draw(name) {
     const page = pages[name];
     if (!page) return;
-    Object.assign(page, { name, toReview });
-    const { root, search } = page;
-
-    const focus = root.contains(document.activeElement) ? document.activeElement : null;
-    const selection = focus?.matches("textarea") && [focus.selectionStart, focus.selectionEnd];
-    // What the user looks at stays where it is on the screen
-    const top = $("header").offsetHeight;
-    const anchors = (scrollY > 0 || focus?.matches("textarea") ? [...root.querySelectorAll(".card")] : [])
-      .map(card => ({ card, parent: card.parentNode, box: card.getBoundingClientRect() }))
-      .filter(({ box }) => box.bottom > top)
-      .sort((a, b) => b.card.contains(focus) - a.card.contains(focus));
+    page.name = name;
+    const { search } = page;
 
     page.drawUnsent();
     drawChips(page.chips, [[null, "All"], ...areas.map(area => [area, area])], page.area, area => {
       page.area = area;
-      draw(name, page.toReview);
+      draw(name);
     });
 
     const existing = new Set(notes.map(note => note.id));
-    for (const id of cards.keys()) if (!existing.has(id)) cards.delete(id);
+    for (const id of rows.keys()) if (!existing.has(id)) rows.delete(id);
     const words = search.value.trim().toLowerCase();
     const wanted = note => (page.area === null || note.area === page.area)
       && (!words || [note.title, note.text, note.need, note.answer].join("\n").toLowerCase().includes(words));
     const lists = sorted(name);
-    // A card with a half typed answer stays where it is, even if the question was changed meanwhile
-    const held = name === "tasks" ? notes.filter(note => cards.get(note.id)?.typing()) : [];
+    // A row with a half typed answer stays where it is, even if the question was changed meanwhile
+    const held = name === "tasks" ? notes.filter(note => rows.get(note.id)?.typing()) : [];
     for (const note of held) {
-      const place = cards.get(note.id).place();
-      if (lists[place].includes(note)) continue;
+      const place = rows.get(note.id).place();
+      if (!lists[place] || lists[place].includes(note)) continue;
       for (const key of Object.keys(lists)) lists[key] = lists[key].filter(other => other !== note);
       lists[place].push(note);
     }
 
     let shown = 0;
-    for (const [key, part] of Object.entries(page.parts)) {
+    for (const part of Object.values(page.parts)) {
       let size = 0;
       for (const { place, group, list } of part.lists) {
         const entries = lists[place].filter(note => held.includes(note) || wanted(note));
-        arrange(list, entries.map(note => {
-          let card = cards.get(note.id);
-          if (!card) cards.set(note.id, card = makeCard());
-          card.update(note, place);
-          return card.element;
-        }));
+        arrange(list, rowsFor(entries, place));
         group.hidden = !entries.length;
         size += entries.length;
       }
-      const line = key === "waiting" && toReview > 0;
-      part.count.textContent = part.number(size);
-      part.box.hidden = !size && !line;
-      shown += size + line;
+      part.count.textContent = size || "";
+      part.box.hidden = !size;
+      shown += size;
     }
-    reviewLine.hidden = !toReview;
-    reviewLine.textContent = toReviewText(toReview);
     page.empty.hidden = shown > 0;
     page.empty.textContent = words || page.area !== null ? "Nothing here matches." : "Nothing here.";
-
-    if (focus?.isConnected && document.activeElement !== focus) {
-      focus.focus({ preventScroll: true });
-      if (selection) focus.setSelectionRange(...selection);
-    }
-    const anchor = anchors.find(({ card, parent }) => card.parentNode === parent);
-    if (anchor) scrollBy(0, anchor.card.getBoundingClientRect().top - anchor.box.top);
   }
 
   // The open notes about one review topic, for its card
@@ -778,7 +783,7 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
       const box = find(".belongs");
       box.hidden = !known.length && !marks.length;
       box.replaceChildren(element("h3", "Belongs to it"), ...known.map(([id, { topic, text }]) => row(text, () => showTopic(topic), "round", id)),
-        ...marks.map(id => row(`Mark ${id}`, () => showMarks(), "mark", id)));
+        ...marks.map(id => row(`Mark ${id}`, () => showMark(id), "mark", id)));
     }
     drawBelongs();
 
@@ -830,6 +835,8 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     },
     draw,
     waiting,
+    rowsFor,
+    questions: () => sorted("tasks").questions.length,
     change,
     fillTopic,
     showTasks,

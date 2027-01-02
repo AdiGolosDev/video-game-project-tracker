@@ -5,6 +5,7 @@ Run: python3 -m unittest discover tests        (needs git and ffmpeg)
 
 import array
 import base64
+import contextlib
 import http.client
 import io
 import ipaddress
@@ -985,6 +986,13 @@ class AgentTest(TrackerTest):
             self.assertIn("REFUSED", self.tracker(*words, works=False), words)
         self.assertEqual(before, (self.store.notes.all(), self.store.for_sync()))
 
+    def test_an_area_that_was_renamed(self):
+        self.settings.write_text(self.settings.read_text() + 'old_areas = { "Music and sound" = "Music" }\n')
+        answer = self.tracker("add", "task", "x", "--role", "art", "--area", "music and sound", works=False)
+        self.assertIn("is gone", answer)
+        self.assertIn("SFX", answer)
+        self.assertEqual(self.store.notes.all(), [])
+
     def test_what_agents_type(self):
         self.assertIn("Reading:", self.tracker("--help"))
         self.assertIn("Reading:", self.tracker())
@@ -1946,6 +1954,22 @@ class MarksTest(TrackerTest):
 
 
 class StoreTest(TrackerTest):
+    def test_changing_areas_from_a_list(self):
+        notes = self.store.notes
+        first, second, third = (notes.add(f"key-number-{name}", name, kind="task", area=area) for name, area in (("one", "Old"), ("two", "Old"), ("three", "Art")))
+        plan = [{"note": first, "area": "SFX", "title": "One, for SFX"}, {"from_area": "Old", "area": "Music"}]
+        before = notes.all()
+        self.assertEqual(len(notes.edit_all(plan, True)), 3)
+        self.assertEqual(notes.all(), before)
+        with self.assertRaises(Refused):
+            notes.edit_all([*plan, {"note": 999, "area": "SFX"}], False)
+        self.assertEqual(notes.all(), before)
+        notes.edit_all(plan, False)
+        now = {note["id"]: (note["title"], note["area"]) for note in notes.all()}
+        self.assertEqual(now, {first: ("One, for SFX", "SFX"), second: ("two", "Music"), third: ("three", "Art")})
+        self.assertNotIn("user", {line["who"] for line in notes.log(second) if not line["new"]})
+        self.assertEqual(notes.edit_all(plan, False)[0], "Nothing to change.")
+
     def test_used_files_and_wrong_versions_are_refused(self):
         self.sync()
         with self.assertRaises(Refused):
@@ -2020,6 +2044,34 @@ class WebsiteTest(TrackerTest):
         self.assertEqual(status, 200)
         self.assertIn("HttpOnly; SameSite=Strict", headers["Set-Cookie"])
         self.cookie = headers["Set-Cookie"].split(";")[0]
+
+    def test_a_waiting_note_with_the_old_name_of_an_area(self):
+        self.server.settings["old_areas"] = {"Pictures": "Art"}
+        self.log_in()
+        number = json.loads(self.ask("POST", "/api/note", {"key": "0123456789", "text": "Hello", "area": "Pictures"})[1])["id"]
+        self.assertEqual(self.store.notes.all()[0]["area"], "Art")
+        self.ask("POST", "/api/note/change", {"number": number, "changes": {"area": None}})
+        self.assertEqual(self.ask("POST", "/api/note/change", {"number": number, "changes": {"area": "Pictures"}})[0], 200)
+        self.assertEqual(self.store.notes.all()[0]["area"], "Art")
+
+    def test_the_theme_only_brings_colours(self):
+        self.assertEqual(self.ask("GET", "/theme.css")[:2], (200, b""))  # Also the login page needs it
+        self.assertEqual(server.theme_css({"page": "#010A13", "main": "#d9b75f"}), ":root { --page: #010A13; --main: #d9b75f; }\n")
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            for wrong in ({"page": "#010a13", "colour": "#ffffff"}, {"page": "red"}, {"page": "#fff"}, {"page": "#ffffff; } body { display: none"},
+                          {"page": "#ffffff\n"}, {"page": 7}, "dark"):
+                self.assertEqual(server.theme_css(wrong), "", wrong)
+        self.assertEqual(log.getvalue().count("is not used"), 7)
+
+    def test_every_colour_of_a_theme_exists(self):
+        style = (CODE / "web/style.css").read_text()
+        for name in server.COLOURS:
+            self.assertRegex(style, rf"--{name}: *#[0-9a-f]{{6}};")
+            self.assertIn(f"var(--{name})", style)
+
+    def test_every_file_of_the_page_is_served(self):
+        served = {file for file, _ in (*server.PAGE.values(), *server.OPEN_PAGE.values())}
+        self.assertEqual({file.name for file in (CODE / "web").iterdir()} - served, set())
 
     def test_everything_needs_the_password(self):
         picture = self.item("art", "cat")["preview"]

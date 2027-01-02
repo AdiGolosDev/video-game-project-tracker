@@ -13,12 +13,13 @@ async function fetchFilm(address) {
 export function makeFilm(stage, { onversion, onplay, onerror }) {
   const video = document.createElement("video");
   const choices = document.createElement("div");
+  const speeds = document.createElement("div");
   const about = document.createElement("div");
   video.controls = video.loop = video.playsInline = true;
-  choices.className = "row";
+  choices.className = speeds.className = "row";
   about.className = "about";
   stage.classList.add("film");
-  stage.append(video, choices, about);
+  stage.append(video, choices, about, speeds);
 
   let item = null;
   let loadedState = null; // The state of the files that is shown or being loaded
@@ -35,11 +36,11 @@ export function makeFilm(stage, { onversion, onplay, onerror }) {
     onplay();
   };
 
-  function addButton(label, onclick) {
+  function addButton(parent, label, onclick) {
     const button = document.createElement("button");
     button.textContent = label;
     button.onclick = onclick;
-    choices.append(button);
+    parent.append(button);
     return button;
   }
 
@@ -58,16 +59,16 @@ export function makeFilm(stage, { onversion, onplay, onerror }) {
 
   function drawChoices() {
     choices.replaceChildren();
-    buttons = Object.fromEntries(item.versions.map(({ name }) => [name, addButton(name, () => choose(name))]));
-    const speeds = Object.entries(SPEEDS).map(([label, value]) => {
-      const button = addButton(label, () => {
+    buttons = Object.fromEntries(item.versions.map(({ name }) => [name, addButton(choices, name, () => choose(name))]));
+    speeds.replaceChildren();
+    const choice = Object.entries(SPEEDS).map(([label, value]) => {
+      const button = addButton(speeds, label, () => {
         speed = video.playbackRate = video.defaultPlaybackRate = value;
-        for (const [other, otherValue] of speeds) other.setAttribute("aria-pressed", otherValue === value);
+        for (const [other, otherValue] of choice) other.setAttribute("aria-pressed", otherValue === value);
       });
       button.setAttribute("aria-pressed", value === speed);
       return [button, value];
     });
-    speeds[0][0].classList.add("speed");
   }
 
   new IntersectionObserver(entries => {

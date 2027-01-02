@@ -1,7 +1,6 @@
 // Waveforms and cut-outs of decoded songs. Used by part.js and marks.js.
-const COLOUR = "#7cc4e8";
-const QUIET = "#5b586b";
-const MARK = "#ffd21f";
+import { colour } from "/icons.js";
+
 const PER_SECOND = 50; // How finely the loudness is measured
 
 export const clock = seconds => {
@@ -31,9 +30,11 @@ export function drawSound(context, { width, height, bars, from, to, parts = [], 
   const at = time => (time - from) / (to - from) * width;
   context.clearRect(0, 0, width, height);
   for (const part of parts) {
-    context.fillStyle = part.strong ? "rgb(255 210 31 / .3)" : "rgb(255 210 31 / .14)";
+    context.globalAlpha = part.strong ? 0.3 : 0.14;
+    context.fillStyle = colour("mark");
     context.fillRect(at(part.from), 0, Math.max(2, at(part.to) - at(part.from)), height);
   }
+  context.globalAlpha = 1;
   const step = Math.max(3, width / ((to - from) * PER_SECOND));
   for (let x = 0; x < width; x += step) {
     const first = Math.floor((from + x / width * (to - from)) * PER_SECOND);
@@ -42,25 +43,25 @@ export function drawSound(context, { width, height, bars, from, to, parts = [], 
     for (let bar = first; bar < last; bar++) loud = Math.max(loud, bars[bar] ?? 0);
     const size = Math.max(2, loud * (height - 8));
     const time = from + (x + step / 2) / width * (to - from);
-    context.fillStyle = parts.some(part => part.strong && time >= part.from && time <= part.to) ? MARK : now !== null && time <= now ? COLOUR : QUIET;
+    context.fillStyle = parts.some(part => part.strong && time >= part.from && time <= part.to) ? colour("mark") : now !== null && time <= now ? colour("main") : colour("quiet");
     context.fillRect(x, (height - size) / 2, step * 0.66, size);
   }
   for (const part of parts) {
-    context.fillStyle = MARK;
+    context.fillStyle = colour("mark");
     for (const edge of [part.from, part.to]) context.fillRect(Math.min(width - 2, Math.max(0, at(edge) - 1)), 0, 2, height);
     if (!part.number) continue;
     const x = Math.min(width - 11, Math.max(11, at((part.from + part.to) / 2)));
     context.beginPath();
     context.arc(x, 12, 10, 0, 7);
     context.fill();
-    context.fillStyle = "#000";
+    context.fillStyle = colour("on-mark");
     context.font = "700 12px system-ui, sans-serif";
     context.textAlign = "center";
     context.textBaseline = "middle";
     context.fillText(part.number, x, 12.5);
   }
   if (now !== null && now >= from && now <= to) {
-    context.fillStyle = "#fff";
+    context.fillStyle = colour("text");
     context.fillRect(at(now) - 1, 0, 2, height);
   }
 }
@@ -73,7 +74,7 @@ export function pictureOf(buffer, part) {
   const context = canvas.getContext("2d");
   drawSound(context, { width: 1200, height: 200, bars: loudness(buffer), from: 0, to: buffer.duration, parts: [{ ...part, strong: true }] });
   context.globalCompositeOperation = "destination-over";
-  context.fillStyle = "#17161d";
+  context.fillStyle = colour("page");
   context.fillRect(0, 0, 1200, 200);
   return canvas;
 }

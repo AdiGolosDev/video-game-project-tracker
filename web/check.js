@@ -14,8 +14,8 @@ function explain(mark, cut) {
   if (!answer) return "";
   if (answer.missing) return `The agent says ${answer.missing} shows it. This file hasn't arrived yet.`;
   if (!answer.item) return "There is nothing new to see or hear here. What the agent changed may only show in the game.";
-  if (cut) return "The same place now";
-  return "This is the whole new picture, because nobody can tell where your spot is in it.";
+  if (cut) return "Now, the same place";
+  return "Now. This is the whole picture, because nobody can tell where your spot is in it.";
 }
 
 // The same place can only be shown in a picture of the same size, and of a moving one the frame must be known
@@ -46,17 +46,15 @@ function partFor({ box, width, answer }, duration) {
   return { from, to: Math.min(duration, from + length), note };
 }
 
-// topic: its name and id. tools: { post, load, openLarge }. Returns { update(marks) }, called when there is new data.
+/** A dialog with the open marks of a topic. tools: { post, load, openLarge }. Returns { update(marks) }, called when there is new data. */
 export function showCheck(topic, marks, { post, load, openLarge }) {
   const body = openSheet(`Marks on ${topic.name}`);
-  const rows = new Map(); // mark id -> { element, text, field }
-  const opened = new Map(); // address -> the opened picture, as long as this dialog is open
   const nothing = element("p", "Every mark is fixed.", "info");
-  const list = element("div", "", "checks");
   // The page's own undo bar is behind this dialog
   const done = element("div", "", "row");
   done.setAttribute("role", "status");
   done.hidden = true;
+  const { element: list, update: updateList } = makeChecks({ post, load, openLarge, said: showDone });
   body.append(done, nothing, list);
 
   function showDone(text, id) {
@@ -75,6 +73,20 @@ export function showCheck(topic, marks, { post, load, openLarge }) {
     done.replaceChildren(element("span", text), undo);
     done.hidden = false;
   }
+
+  function update(newMarks) {
+    updateList(newMarks);
+    nothing.hidden = newMarks.length > 0;
+  }
+  update(marks);
+  return { update, isOpen: () => body.isConnected && body.closest("dialog").open };
+}
+
+/** The marks themselves, each with what he marked beside how it is now. said(text, id): he decided, and id is for undo. */
+export function makeChecks({ post, load, openLarge, said }) {
+  const rows = new Map(); // mark id -> { element, text, field }
+  const opened = new Map(); // address -> the opened picture
+  const list = element("div", "", "checks");
 
   const openOnce = address => {
     if (!opened.has(address)) opened.set(address, openPicture(address));
@@ -167,14 +179,25 @@ export function showCheck(topic, marks, { post, load, openLarge }) {
       row.append(element("div", `${day(at)} · ${who === "user" ? `You: still wrong${said ? `. ${said}` : ""}` : byAgent(who, said)}${about}`, who === "user" ? "check-line" : "check-line by-agent"));
     }
 
-    const both = element("div", "", "compare");
+    const both = element("div", "", isSong ? "compare songs" : "compare");
     const old = element("figure");
-    old.append(element("figcaption", "What you marked", "info"));
+    old.append(element("figcaption", "Before", "info"));
     if (mark.picture) {
       const image = element("img");
       image.src = mark.picture;
       image.alt = isSong ? "The song with your part" : "The spot, without and with your line";
-      old.append(image);
+      if (isSong) {
+        old.append(image);
+      } else {
+        // The picture holds the spot twice. Only the one with his line is shown, so it is as big as the new one
+        const shown = element("button", "", "enlarge half");
+        shown.type = "button";
+        shown.title = "Show it without the line, too";
+        shown.onclick = () => shown.classList.toggle("half");
+        image.onload = () => { image.style.aspectRatio = `${image.naturalWidth / 2} / ${image.naturalHeight}`; };
+        shown.append(image);
+        old.append(shown);
+      }
     } else if (!isSong) {
       old.append(element("p", "There is no picture of it."));
     }
@@ -205,7 +228,7 @@ export function showCheck(topic, marks, { post, load, openLarge }) {
     const save = element("button", "Save: still wrong", "primary");
     const problem = element("div", "", "updated");
     const buttons = element("div", "", "row");
-    const fixed = element("button", mark.answer ? "Fixed" : "Close this mark");
+    const fixed = element("button", mark.answer ? "Fixed" : "Close this mark", "primary");
     const wrong = element("button", "Still wrong");
     field.placeholder = "What is still wrong? You can leave this empty.";
     field.setAttribute("aria-label", "What is still wrong?");
@@ -213,7 +236,7 @@ export function showCheck(topic, marks, { post, load, openLarge }) {
     form.hidden = problem.hidden = true;
     fixed.type = wrong.type = "button";
     form.append(field, save);
-    buttons.append(fixed, ...(mark.answer ? [wrong] : []));
+    buttons.append(...(mark.answer ? [wrong] : []), fixed);
     row.append(form, problem, buttons);
 
     async function say(verdict) {
@@ -227,7 +250,7 @@ export function showCheck(topic, marks, { post, load, openLarge }) {
         const { id } = await post("/api/mark/judge", data);
         field.value = "";
         form.hidden = true;
-        showDone(`Mark ${mark.number}: ${verdict === "fixed" ? "fixed" : "still wrong, it stays open"}.`, id);
+        said(`Mark ${mark.number}: ${verdict === "fixed" ? "fixed" : "still wrong, it stays open"}.`, id);
         await load();
       } catch (error) {
         problem.textContent = `Not saved: ${error.message}`;
@@ -249,7 +272,7 @@ export function showCheck(topic, marks, { post, load, openLarge }) {
   }
 
   function update(newMarks) {
-    const mine = newMarks.filter(mark => mark.topic === topic.id);
+    const mine = [...newMarks];
     // What can be compared comes first
     mine.sort((a, b) => Boolean(b.answer) - Boolean(a.answer) || b.said - a.said || a.number - b.number);
     for (const [id, row] of rows) {
@@ -268,10 +291,8 @@ export function showCheck(topic, marks, { post, load, openLarge }) {
       }
       if (list.children[index] !== row.element) list.insertBefore(row.element, list.children[index] ?? null);
     });
-    nothing.hidden = mine.length > 0;
   }
-  update(marks);
-  return { update, isOpen: () => body.isConnected && body.closest("dialog").open };
+  return { element: list, update, typing: () => [...rows.values()].some(row => row.field.value) };
 }
 
 // "2 open marks, 1 to check"

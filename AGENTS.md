@@ -1,6 +1,6 @@
 # Rules for agents working on this repo
 
-If `TRACKER_HANDOFF.md` exists in this folder, read it first. It is private and never published.
+If `private/NEXT.md` exists, read it first: it says what is live, what is half done and the next step. Then `TRACKER_HANDOFF.md`, if it exists. Both are private and never published.
 
 ## Working with the user
 - Use plain English and short answers. Explain a new concept in a sentence or two.
@@ -17,7 +17,7 @@ If `TRACKER_HANDOFF.md` exists in this folder, read it first. It is private and 
 ## Going live
 - The server and the computer with the game always run the same commit: `python3 deploy/release.py COMMIT` updates both together. Going back is the same command with the older commit.
 - Nothing live ever runs from this working folder. The sync job and the sync by hand use the released copy, because this folder can hold unfinished work at any moment.
-- Before every release, open each page fresh in a browser: no hash, #home, #project, #timeline, #tasks, #ideas, #art, #music and #effects. Each must show its content and no error.
+- Before every release, open each page fresh in a browser: no hash, #home, #tasks, #library, #art, #music, #effects, #topic/NUMBER, #ideas, #project and #timeline. Each must show its content and no error.
 - Look at a trial of the sync before and after. New tables or fields need a tested way back first.
 
 ## Safety
@@ -39,4 +39,5 @@ If `TRACKER_HANDOFF.md` exists in this folder, read it first. It is private and 
 
 ## Code
 - Python standard library, SQLite and plain JavaScript. No framework and no build step.
-- Project name, folders and sections come from a settings file.
+- Project name, areas and colours come from a settings file. In the page every colour is a named one from the top of `web/style.css`, and it has one meaning. It always comes with a sign or a word.
+- People read "SFX". In the code it is `effects`.

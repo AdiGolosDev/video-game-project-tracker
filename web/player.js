@@ -1,6 +1,8 @@
 // Plays one song at a time and draws its waveform. Used by app.js.
 // It uses Web Audio instead of an <audio> element, because only that repeats a loop without a gap.
 // It plays a small copy, because the originals are big. The original is one click away for judging loops.
+import { colour } from "/icons.js";
+
 const RATE = 48000;
 const KEPT = 4; // Decoded songs are big, so only the last few stay in memory
 
@@ -133,14 +135,14 @@ export function setVolume(value) {
   if (volume) volume.gain.value = value;
 }
 
-export function drawWave(canvas, shape, share) {
+export function drawWave(canvas, shape, share, rest = "quiet") {
   const width = canvas.width = canvas.clientWidth * devicePixelRatio;
   const height = canvas.height = canvas.clientHeight * devicePixelRatio;
   const pen = canvas.getContext("2d");
   const step = width / shape.bars.length;
   shape.bars.forEach((bar, index) => {
     const size = Math.max(2, bar * height);
-    pen.fillStyle = (index + 0.5) / shape.bars.length <= share ? "#7cc4e8" : "#5b586b";
+    pen.fillStyle = (index + 0.5) / shape.bars.length <= share ? colour("main") : colour(rest);
     pen.fillRect(index * step, (height - size) / 2, Math.max(1, step * 0.65), size);
   });
 }

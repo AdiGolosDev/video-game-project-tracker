@@ -1,7 +1,7 @@
 # This repo is public. Real data lives in a separate folder outside it;
 # these rules are a second safety net.
 
-# Art, music and sound effects
+# Art, music and SFX
 *.aseprite
 *.ase
 *.psd

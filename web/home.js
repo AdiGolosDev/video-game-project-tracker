@@ -1,11 +1,10 @@
 // The Home, Project and Timeline pages. Used by app.js, which does the loading and the requests.
 // Notes are opened and changed through notes.js. A refresh keeps what is on screen and only changes what differs.
-import { byAgent, copyText, day, showCopy, showHistory, VERDICTS } from "/dialogs.js";
-import { arrange, button, byPosition, drawChips, element, signedOff, STATES, toReviewText } from "/notes.js";
+import { byAgent, copyText, day, showCopy, VERDICTS } from "/dialogs.js";
+import { mainOf, makeThumb, roundOf } from "/library.js";
+import { arrange, button, byPosition, drawChips, element, signedOff, STATES } from "/notes.js";
 
 const $ = selector => document.querySelector(selector);
-const HOME_WAITING = 4;
-const HOME_PHASES = 6;
 const HOME_LINES = 4; // Besides the reports
 const DAY_LINES = 12; // A busier day shows its most important lines, the others after a tap
 const WEIGHT = ["code", "note", "session", "idea", "review"]; // The most important kind of line first
@@ -18,11 +17,12 @@ const ACTIONS = { // The buttons of a milestone: [label, new state]
   waiting: [["Start", "now"], ["Done", "done"], ["Back to planned", "planned"]],
   done: [["Back to planned", "planned"]],
 };
-const FILTERS = [["all", "All"], ["art", "Art"], ["music", "Music"], ["tasks", "Tasks"], ["code", "Code"]];
+const FILTERS = [["all", "All"], ["art", "Art"], ["music", "Music"], ["effects", "SFX"], ["tasks", "Tasks"], ["code", "Code"]];
 const FITS = {
   all: () => true,
   art: line => line.area === "art",
-  music: line => line.area === "music" || line.area === "effects",
+  music: line => line.area === "music",
+  effects: line => line.area === "effects",
   tasks: line => ["note", "session", "idea"].includes(line.kind),
   code: line => line.kind === "code",
 };
@@ -73,7 +73,7 @@ function noteWords({ type, state, added }) {
     ?? (added ? "Milestone added" : state === "next" ? "Milestone next" : "Milestone back to planned");
 }
 
-function reviewWords({ title, verdicts, comments, marks, fixed, wrong, arrived, changed }) {
+function reviewWords({ verdicts, comments, marks, fixed, wrong, arrived, changed }) {
   const parts = verdicts.map(({ round, rating, version, others }) => {
     const more = [version, others && `${plural(others, "file")} judged differently`].filter(Boolean).join(", ");
     return `round ${round} ${VERDICTS[rating].toLowerCase()}${more ? ` (${more})` : ""}`;
@@ -84,21 +84,22 @@ function reviewWords({ title, verdicts, comments, marks, fixed, wrong, arrived, 
   if (wrong) parts.push(`${plural(wrong, "mark")} still wrong`);
   if (arrived) parts.push(plural(arrived, "new file"));
   if (changed) parts.push(`${plural(changed, "file")} reworked`);
-  return `${title}: ${parts.join(", ")}`;
+  return parts.join(", ");
 }
 
+// [what it is about, what happened]
 function words(line) {
-  if (line.kind === "review") return reviewWords(line);
-  if (line.kind === "note") return `${noteWords(line)}: ${line.title}${line.who === "user" ? "" : ` · by ${line.who}`}${line.words ? `, who says you wrote: “${line.words}”` : ""}`;
-  if (line.kind === "session") return byAgent(line.who, line.did);
-  if (line.kind === "idea") return line.ideas.length === 1 ? `1 new idea: ${line.ideas[0].title}` : `${line.ideas.length} new ideas`;
-  return line.title === null ? `${plural(line.commits, "commit")} on the main branch` : `Merged: ${line.title} (${plural(line.commits, "commit")})`;
+  if (line.kind === "review") return [line.title, reviewWords(line)];
+  if (line.kind === "note") return [line.title, `${noteWords(line)}${line.who === "user" ? "" : ` · by ${line.who}`}${line.words ? `, who says you wrote: “${line.words}”` : ""}`];
+  if (line.kind === "session") return [byAgent(line.who, line.did), ""];
+  if (line.kind === "idea") return line.ideas.length === 1 ? [line.ideas[0].title, "New idea"] : [`${line.ideas.length} new ideas`, ""];
+  return [line.title ?? "On the main branch", `${line.title === null ? "" : "Merged, "}${plural(line.commits, "commit")}`];
 }
 
 // What stays the same line after a refresh
 function lineKey(line, name) {
   const which = { review: line.topic, note: line.note, session: line.id, idea: line.ideas?.length > 1, code: line.commit }[line.kind];
-  return `${line.kind} ${which} ${name}`;
+  return `${line.kind} ${which} ${name}${line.words ? " closed" : ""}`;
 }
 
 // ---------- Drawing ----------
@@ -136,70 +137,31 @@ function holder(tag, kind, ...spans) {
   return made;
 }
 
-// What the user looks at stays where it is on the screen
-function steady(root, draw) {
-  const top = $("header").offsetHeight;
-  const anchors = (scrollY > 0 ? [...root.querySelectorAll(".held")] : [])
-    .map(row => ({ row, box: row.getBoundingClientRect() }))
-    .filter(({ box }) => box.bottom > top);
-  draw();
-  const anchor = anchors.find(({ row }) => row.isConnected);
-  if (anchor) scrollBy(0, anchor.row.getBoundingClientRect().top - anchor.box.top);
-}
-
 // tools: what app.js does for the pages. notes: what makeNotes returned.
-export function makeHome({ get, notes, showError, showMessage, showReview, showMarks, openPage }) {
+export function makeHome({ get, notes, showError, showMessage, openPage, showTopic, topicOf, drawWaiting }) {
   let data = null; // /api/all
   let seen = null; // Its lists and notes as text, to know when the timeline can have changed
   let timeline = null; // { days, more }
   let problem = ""; // Why the timeline couldn't be loaded
   let page = null;
-  let toReview = 0;
   let filter = "all";
   const unfolded = new Set(); // Busy days that are shown completely
   const busy = new Set(); // Milestones with a request on its way
 
-  function link(label, hash, kind = "") {
-    const made = element("a", label, `link ${kind}`);
-    made.href = `#${hash}`;
-    made.onclick = event => {
-      event.preventDefault();
-      openPage(hash);
-    };
-    return made;
-  }
-
-  // A heading with a link beside it, and the rows below
-  function block(root, kind, title, more) {
-    const box = element("section", "", kind);
-    const heading = element("div", "", "heading");
-    const rows = element("div", "", "rows");
-    heading.append(element("h2", title), more);
-    box.append(heading, rows);
-    root.append(box);
-    return { box, rows };
-  }
-
   // ---------- Home ----------
 
-  const allWaiting = link("", "tasks");
-  allWaiting.hidden = true;
-  const waiting = block($("#page-home"), "waiting", "Waiting for you", allWaiting);
-  const nothing = element("p", "Nothing waits for you.", "info");
-  nothing.hidden = true;
-  waiting.box.append(nothing);
-  const milestone = block($("#page-home"), "milestone", "Next milestone", link("Project", "project"));
-  const homePhases = element("div", "", "rows");
-  milestone.box.append(homePhases);
-  const happened = block($("#page-home"), "happened", "What happened last", link("Timeline", "timeline"));
-  const unreported = element("div", "", "info");
-  unreported.hidden = true;
-  happened.box.insertBefore(unreported, happened.rows);
-
-  const brief = element("div", "", "row brief");
+  const root = $("#page-home");
+  const waitingTitle = element("h2", "Waiting for you");
+  const waiting = element("div", "", "rows");
+  const questionsLine = button("", () => openPage("tasks"), "line-card held");
+  const milestone = element("div", "", "entries");
+  const noMilestone = element("p", "No milestone is running or next.", "info");
+  const unreported = element("p", "", "info");
+  const happened = element("div", "", "entries");
   const copy = button("Copy for agent", copyBrief);
-  brief.append(copy);
-  happened.box.append(brief);
+  questionsLine.append(element("span", "", "words"));
+  questionsLine.hidden = noMilestone.hidden = true;
+  root.append(waitingTitle, waiting, questionsLine, element("h2", "Next milestone"), milestone, noMilestone, element("h2", "What happened last"), unreported, happened, copy);
 
   const copied = () => showMessage("Copied. Paste it into the chat with your agent.");
 
@@ -240,62 +202,21 @@ export function makeHome({ get, notes, showError, showMessage, showReview, showM
     write(made.lastChild, PHASE_STATES[phase.state] ?? phase.state);
     made.classList.toggle("finished", finished(phase));
     made.classList.toggle("current", phase === current);
+    made.classList.toggle("waits", phase.state === "waiting");
     made.onclick = () => notes.openNote(phase.id);
   }
 
   function drawHome() {
-    const list = notes.waiting();
-    const rows = list.slice(0, HOME_WAITING).map(note => ({
-      key: note.id, title: note.title, small: note.need,
-      open: note.kind === "question" ? () => openPage("tasks") : () => notes.openNote(note.id),
-    }));
-    const check = data.open_marks.filter(mark => mark.answer).length;
-    if (check) rows.unshift({ key: "marks", title: `${plural(check, "mark")} to check`, small: "Compare what you marked with the new version", open: showMarks });
-    if (toReview) rows.unshift({ key: "review", title: toReviewText(toReview), open: () => showReview() });
-    keyed(waiting.rows, rows, row => row.key, () => holder("button", "item held", "one-line", "info one-line"), (made, { title, small, open }) => {
-      write(made.firstChild, title);
-      write(made.lastChild, small ?? "");
-      made.lastChild.hidden = !small;
-      made.onclick = open;
-    });
-    nothing.hidden = rows.length > 0;
-    allWaiting.hidden = list.length <= HOME_WAITING;
-    write(allWaiting, `All ${list.length}`);
+    write(waitingTitle, drawWaiting(waiting) ? "Waiting for you" : "Nothing waits for you");
+    const questions = notes.questions();
+    write(questionsLine.firstChild, `${plural(questions, "question")} for when you have time`);
+    questionsLine.hidden = !questions;
 
     const all = milestones();
     const current = RUNNING.map(state => all.find(note => note.state === state)).find(Boolean);
-    keyed(milestone.rows, [current ?? null], note => note?.id, () => holder("div", "item held", "name", "info"), (made, note) => {
-      write(made.firstChild, note?.title ?? "No milestone is running or next.");
-      const done = note ? progress(note.id) : "";
-      write(made.lastChild, done);
-      made.lastChild.hidden = !done;
-    });
-    drawHomePhases(current);
+    keyed(milestone, current ? [current] : [], note => note.id, () => makeMilestone(true), updateMilestone);
+    noMilestone.hidden = Boolean(current);
     drawHappened();
-  }
-
-  // With too many phases the finished ones are one line, and the last ones are left to the Project page
-  function drawHomePhases(note) {
-    const phases = note ? phasesOf(note.id) : [];
-    const next = note && currentPhase(note, phases);
-    const summed = phases.length > HOME_PHASES ? phases.filter(finished).length : 0;
-    const listed = summed ? phases.filter(phase => !finished(phase)) : phases;
-    const shown = listed.slice(0, summed ? HOME_PHASES - 1 : HOME_PHASES);
-    const rest = listed.length - shown.length;
-    keyed(homePhases, [summed && "done", ...shown, rest && "more"].filter(Boolean), entry => entry.id ?? entry,
-      entry => entry === "done" ? element("div", "", "item info") : entry === "more" ? link("", "project") : makePhase("one-line"),
-      (made, entry) => {
-        if (entry === "done") write(made, `${summed} done`);
-        else if (entry === "more") write(made, `${rest} more`);
-        else updatePhase(made, entry, next);
-      });
-  }
-
-  // An agent closed it with his words: he reads them in full, and one tap opens it again
-  function closedLine() {
-    const made = holder("div", "short held", "info", "whole");
-    made.append(button("Open again", null));
-    return made;
   }
 
   function drawHappened() {
@@ -309,30 +230,34 @@ export function makeHome({ get, notes, showError, showMessage, showReview, showM
       .slice(0, HOME_LINES);
     const entries = [...reports, ...lines];
     if (!entries.length) entries.push({ text: timeline ? "Nothing yet." : problem ? `Can't load it: ${problem}` : "Loading…" });
-    keyed(happened.rows, entries,
-      ({ report, line, name }) => report ? `report ${report.id}` : line ? `${lineKey(line, name)}${line.words ? " closed" : ""}` : "empty",
-      ({ report, line }) => report
-        ? holder("div", "item held", "info", "excerpt", "info excerpt", "info excerpt")
-        : line?.words ? closedLine() : holder("div", "short held", "info", "one-line"),
+    keyed(happened, entries,
+      ({ report, line, name }) => report ? `report ${report.id}` : line ? lineKey(line, name) : "empty",
+      ({ report, line }) => report ? holder("div", "line-plain held", "excerpt", "info excerpt", "info excerpt", "info") : line ? makeLine(line) : element("p", "", "info"),
       (made, { report, line, name, text }) => {
-        if (report) {
-          const [date, did, problems, next] = made.children;
-          write(date, day(report.at));
-          write(did, byAgent(report.who, report.did));
-          labelled(problems, "Problems", report.problems);
-          labelled(next, "Next", report.next);
-          return;
-        }
-        write(made.firstChild, line ? shortDay(name) : "");
-        made.firstChild.hidden = !line;
-        write(made.children[1], line ? words(line) : text);
-        if (made.children[2]) made.children[2].onclick = () => notes.reopen(line.note);
+        if (line) return updateLine(made, line, shortDay(name));
+        if (!report) return write(made, text);
+        const [did, problems, next, date] = made.children;
+        write(did, byAgent(report.who, report.did));
+        labelled(problems, "Problems", report.problems);
+        labelled(next, "Next", report.next);
+        write(date, day(report.at));
       });
   }
 
   // ---------- Project ----------
 
   const project = $("#page-project");
+
+  // Project has two sides: what is planned, and what happened
+  function makeChoice(current) {
+    const box = element("div", "", "pick");
+    for (const [name, label] of [["project", "Milestones"], ["timeline", "What happened"]]) {
+      const made = button(label, () => openPage(name));
+      made.setAttribute("aria-pressed", name === current);
+      box.append(made);
+    }
+    return box;
+  }
 
   function part(title, fold) {
     const box = element(fold ? "details" : "section");
@@ -356,27 +281,28 @@ export function makeHome({ get, notes, showError, showMessage, showReview, showM
   const copies = element("div", "Copies to look at. The originals are in the project's own rule files.", "info");
   decisions.append(element("h2", "Decisions"), copies, groups, replaced.box);
   decisions.hidden = true;
-  const questions = button("", () => openPage("tasks"), "review-line");
+  const questions = button("", () => openPage("tasks"), "line-card");
+  questions.append(element("span", "", "words"));
   questions.hidden = true;
-  project.append(link("Home", "home", "back"), element("h2", "Milestones"), running, planned.box, later.box, done.box, noMilestones, decisions, questions);
+  project.append(makeChoice("project"), running, planned.box, later.box, done.box, noMilestones, decisions, questions);
 
   async function setState(note, state) {
     if (busy.has(note.id)) return;
     if (state === "done" && !signedOff(note.title)) return;
     busy.add(note.id);
-    draw(page, toReview);
+    draw(page);
     try {
       await notes.change(note, { state });
     } catch (error) {
       showError(`Not done: ${error.message}`);
     } finally {
       busy.delete(note.id);
-      draw(page, toReview);
+      draw(page);
     }
   }
 
   function makeMilestone(fold) {
-    const card = element(fold ? "details" : "article", "", fold ? "card fold" : "card");
+    const card = element(fold ? "details" : "article", "", fold ? "panel fold" : "panel");
     const head = holder(fold ? "summary" : "div", "head held", "name", "info");
     const parts = ["said", "need", "rows", "rows", "row"].map(kind => element("div", "", kind));
     card.append(head, ...parts);
@@ -457,7 +383,7 @@ export function makeHome({ get, notes, showError, showMessage, showReview, showM
 
     const open = data.notes.filter(note => note.kind === "question" && note.state === "open").length;
     questions.hidden = !open;
-    write(questions, plural(open, "open question"));
+    write(questions.firstChild, plural(open, "open question"));
   }
 
   // ---------- Timeline ----------
@@ -468,21 +394,35 @@ export function makeHome({ get, notes, showError, showMessage, showReview, showM
   const empty = element("p", "", "empty");
   const more = button("Show more", showOlder);
   more.hidden = true;
-  $("#page-timeline").append(link("Home", "home", "back"), chips, days, empty, more);
+  $("#page-timeline").append(makeChoice("timeline"), chips, days, empty, more);
 
+  // One thing that happened. What can be opened is a card, the rest is only text
   function makeLine(line) {
     if (line.kind === "idea" && line.ideas.length > 1) {
-      const fold = element("details", "", "fold held");
+      const fold = element("details", "", "panel fold held");
       fold.append(element("summary"), element("div", "", "rows"));
       return fold;
     }
-    if (line.kind === "session") return holder("div", "item held", "", "info", "info", "info", "info");
-    return line.kind === "code" ? element("div", "", "item held") : button("", null, "item held");
+    if (line.kind === "session") return holder("div", "line-plain held", "", "info", "info", "info", "info", "info");
+    if (line.kind === "code") return holder("div", "line-plain held", "", "info");
+    // Closed by an agent with his words: he reads them in full, and one tap opens it again
+    const made = holder("button", "line-card held", "words");
+    made.firstChild.append(element("span", "", "name"), element("span", "", "info"));
+    if (line.kind === "review") {
+      made.thumb = makeThumb("small");
+      made.prepend(made.thumb.element);
+    }
+    if (!line.words) return made;
+    const both = element("div", "", "with-button held");
+    both.append(made, button("Open again", null));
+    return both;
   }
 
-  function updateLine(made, line) {
+  // date: shown on Home, where the days have no headings
+  function updateLine(made, line, date = "") {
+    const [title, what] = words(line);
     if (made.tagName === "DETAILS") {
-      write(made.firstChild, words(line));
+      write(made.firstChild, [title, date].filter(Boolean).join(" · "));
       keyed(made.lastChild, line.ideas, idea => idea.note, () => button("", null, "item held"), (row, idea) => {
         write(row, idea.title);
         row.onclick = () => notes.openNote(idea.note);
@@ -490,23 +430,35 @@ export function makeHome({ get, notes, showError, showMessage, showReview, showM
       return;
     }
     if (line.kind === "session") {
-      const [did, phase, problems, next, test] = made.children;
-      write(did, words(line));
+      const [did, phase, problems, next, test, when] = made.children;
+      write(did, title);
       labelled(phase, "Phase", line.phase);
       labelled(problems, "Problems", line.problems);
       labelled(next, "Next", line.next);
       labelled(test, "For you to test", line.test);
+      write(when, date);
       return;
     }
-    write(made, words(line));
-    if (line.kind === "review") made.onclick = () => showHistory({ id: line.topic, name: line.title }, get);
-    else if (line.kind !== "code") made.onclick = () => notes.openNote(line.note ?? line.ideas[0].note);
+    const card = line.words ? made.firstChild : made;
+    const place = line.kind === "code" ? card : card.lastChild;
+    write(place.firstChild, title);
+    write(place.lastChild, [what, date].filter(Boolean).join(" · "));
+    if (line.kind === "code") return;
+    if (line.words) made.lastChild.onclick = () => notes.reopen(line.note);
+    if (line.kind !== "review") {
+      card.onclick = () => notes.openNote(line.note ?? line.ideas[0].note);
+      return;
+    }
+    const topic = topicOf(line.topic);
+    card.disabled = !topic; // Its files are gone
+    card.onclick = () => showTopic(line.topic);
+    if (topic) card.thumb.show(topic.area, mainOf(roundOf(topic)));
   }
 
   function drawTimeline() {
     drawChips(chips, FILTERS, filter, value => {
       filter = value;
-      draw(page, toReview);
+      draw(page);
     });
     const shown = (timeline?.days ?? [])
       .map(({ day: name, lines }) => ({ name, lines: lines.filter(line => known(line) && FITS[filter](line)) }))
@@ -523,7 +475,7 @@ export function makeHome({ get, notes, showError, showMessage, showReview, showM
       rest.hidden = !busyDay;
       rest.onclick = () => {
         unfolded.add(name);
-        draw(page, toReview);
+        draw(page);
       };
       if (busyDay) lines = lines.slice(0, DAY_LINES);
       write(heading, longDay(name));
@@ -549,7 +501,7 @@ export function makeHome({ get, notes, showError, showMessage, showReview, showM
     } catch (error) {
       problem = error.message; // The next refresh of the data tries again
     }
-    draw(page, toReview);
+    draw(page);
   }
 
   async function showOlder() {
@@ -564,15 +516,14 @@ export function makeHome({ get, notes, showError, showMessage, showReview, showM
     } finally {
       more.disabled = false;
     }
-    draw(page, toReview);
+    draw(page);
   }
 
-  // Draws "home", "project" or "timeline". review: how many topics wait for a verdict.
-  function draw(name, review) {
+  // Draws "home", "project" or "timeline"
+  function draw(name) {
     page = name;
-    toReview = review;
     const drawPage = { home: drawHome, project: drawProject, timeline: drawTimeline }[name];
-    if (drawPage && data) steady($(`#page-${name}`), drawPage);
+    if (drawPage && data) drawPage();
   }
 
   return {

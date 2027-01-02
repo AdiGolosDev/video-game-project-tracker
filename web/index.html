@@ -3,33 +3,41 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14161a">
 <title>Project tracker</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/theme.css">
 </head>
 <body>
 <header>
-  <div class="row">
-    <h1 id="project"></h1>
-    <nav id="pages" aria-label="Pages">
-      <button id="plus" aria-label="Add">+<span class="wide"> Add</span></button>
-    </nav>
-    <nav id="sections" aria-label="Art, music or sound effects"></nav>
-    <input id="search" type="search" placeholder="Search names and comments" aria-label="Search names and comments">
-  </div>
-  <div id="tabs" class="row"></div>
-  <div id="status" class="info"></div>
+  <h1 id="project"></h1>
+  <nav id="pages" aria-label="Pages"></nav>
 </header>
 
 <main>
-  <div id="page-home" class="home" hidden></div>
-  <div id="page-project" class="notes" hidden></div>
-  <div id="page-timeline" class="notes" hidden></div>
-  <div id="page-review">
-    <div id="list"></div>
-    <p id="empty" hidden></p>
+  <p id="warning" role="status" hidden></p>
+  <div id="page-home" class="column" hidden></div>
+  <div id="page-tasks" class="column" hidden></div>
+  <div id="page-library" hidden>
+    <div class="finding">
+      <input id="search" type="search" placeholder="Search everything" aria-label="Search names, files and comments">
+      <div class="row">
+        <div id="areas" class="pick" role="group" aria-label="Area"></div>
+        <select id="filter" aria-label="Show"></select>
+      </div>
+    </div>
+    <div id="list" class="tiles"></div>
+    <p id="empty" class="empty" hidden></p>
   </div>
-  <div id="page-tasks" class="notes" hidden></div>
-  <div id="page-ideas" class="notes" hidden></div>
+  <div id="page-topic" hidden>
+    <button id="back" class="quiet">‹ Back</button>
+    <div id="topic-place"></div>
+    <p id="gone" class="empty" hidden>There are no files of this topic any more.</p>
+  </div>
+  <div id="page-ideas" class="column" hidden></div>
+  <div id="page-project" class="column" hidden></div>
+  <div id="page-timeline" class="column" hidden></div>
+  <p id="status" class="info"></p>
 </main>
 
 <div id="bottom">
@@ -211,73 +219,88 @@
   </div>
 </dialog>
 
-<template id="card">
-  <article class="card">
-    <div class="show">
-      <button class="turn" data-turn="-1" aria-label="Previous file" title="Previous file (left arrow key)" hidden>‹</button>
-      <div class="stage"></div>
-      <button class="turn" data-turn="1" aria-label="Next file" title="Next file (right arrow key)" hidden>›</button>
-    </div>
-    <div class="strip" aria-label="Files of this round" hidden></div>
+<template id="topic">
+  <article class="topic">
     <div class="title">
       <h2></h2>
-      <span class="info number" hidden></span>
-      <select aria-label="Round" hidden></select>
+      <span class="status"></span>
+      <span class="info number"></span>
     </div>
-    <div class="info files"></div>
-    <div class="marks row" hidden>
-      <button class="mark-spot">Mark a spot</button>
-      <button class="check-marks" hidden></button>
-      <span class="info"></span>
-    </div>
-    <div class="info moving" hidden></div>
-    <div class="updated" hidden>Changed since you rated it</div>
-    <div class="hint" hidden>
-      <span></span>
-      <div class="row">
-        <button class="yes"></button>
-        <button class="no">No</button>
+    <div class="sides">
+      <div class="side-picture">
+        <div class="show">
+          <div class="stage"></div>
+          <button class="turn before" data-turn="-1" aria-label="Previous file" title="Previous file (left arrow key)" hidden>‹</button>
+          <button class="turn after" data-turn="1" aria-label="Next file" title="Next file (right arrow key)" hidden>›</button>
+          <button class="mark-spot">Mark a spot</button>
+        </div>
+        <div class="strip" aria-label="Files of this round" hidden></div>
+      </div>
+      <div class="side-words">
+        <div class="info moving" hidden></div>
+        <div class="updated" hidden>Changed since you rated it</div>
+        <div class="hint" hidden>
+          <span></span>
+          <div class="row">
+            <button class="yes"></button>
+            <button class="no">No</button>
+          </div>
+        </div>
+        <div class="agent" hidden>
+          <p></p>
+          <p></p>
+        </div>
+        <div class="last" hidden>
+          <div class="info"></div>
+          <p></p>
+          <button class="all-words quiet" hidden>Show all</button>
+        </div>
+        <div class="marks row" hidden>
+          <button class="check-marks" hidden></button>
+          <span class="info"></span>
+        </div>
+        <button class="talk">Say something new</button>
+        <div class="decide" hidden>
+          <div class="scope" hidden>
+            <div class="pick">
+              <button data-scope="whole">All files</button>
+              <button data-scope="file">Only the one shown</button>
+            </div>
+            <div class="info applies"></div>
+          </div>
+          <textarea placeholder="What should change? Or leave it empty" aria-label="Your comment"></textarea>
+          <div class="sending">
+            <button class="send" hidden></button>
+            <span class="info saved" role="status"></span>
+          </div>
+          <div class="ratings">
+            <button data-rating="approved"><span class="sign" aria-hidden="true">✓</span><span class="word">Approve</span></button>
+            <button data-rating="keep-working"><span class="sign" aria-hidden="true">↻</span><span class="word">Keep working</span></button>
+            <button data-rating="discard"><span class="sign" aria-hidden="true">✕</span><span class="word">Discard</span></button>
+          </div>
+          <div class="info in-game" hidden>The game uses this, so it can only get comments.</div>
+        </div>
       </div>
     </div>
-    <div class="agent" hidden>
-      <p></p>
-      <p></p>
+    <button class="to-topic quiet" hidden>Open the topic ›</button>
+    <div class="rounds" hidden>
+      <h3>All rounds</h3>
+      <div class="strip"></div>
     </div>
-    <div class="last" hidden>
-      <div class="info"></div>
-      <p></p>
-    </div>
-    <div class="topic-notes" aria-label="Tasks and ideas about this" hidden></div>
-    <div class="scope" hidden>
-      <div class="switch">
-        <button data-scope="whole">Whole round</button>
-        <button data-scope="file">Only this file</button>
-      </div>
-      <div class="info applies"></div>
-    </div>
-    <textarea placeholder="Your comments" aria-label="Your comments"></textarea>
-    <div class="info saved" role="status">&nbsp;</div>
-    <div class="verdict">
-      <div class="ratings">
-        <button data-rating="approved">Approve</button>
-        <button data-rating="keep-working">Keep working</button>
-        <button data-rating="discard">Discard</button>
-      </div>
-      <div class="info in-game" hidden>The game uses this, so it can only get comments.</div>
-    </div>
-    <button class="send" disabled>Send comment</button>
-    <details>
+    <div class="topic-notes" aria-label="Tasks, ideas and questions about this" hidden></div>
+    <details class="more">
       <summary>More</summary>
       <div class="row">
         <button data-more="history">History</button>
+        <button data-more="task">Made for a task…</button>
+        <button data-more="note">Add a task or idea</button>
         <button data-more="state">Put aside</button>
         <button data-more="rename">Rename</button>
         <button data-more="main">Use this picture as the main one</button>
         <button data-more="belongs">Belongs to another topic…</button>
         <button data-more="split">Take files out…</button>
-        <button data-more="note">Add a task or idea</button>
-        <button data-more="task">Made for a task…</button>
       </div>
+      <p class="info files"></p>
     </details>
   </article>
 </template>

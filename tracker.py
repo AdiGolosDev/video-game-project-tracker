@@ -7,6 +7,7 @@
     tracker.py restore FILE     put a backup back; the state before is kept
     tracker.py tidy FILE        sort existing files into topics and rounds; --trial only shows it
     tracker.py import-notes FILE  fill in tasks and ideas from a list; --trial only shows it
+    tracker.py edit-notes FILE  change areas and titles of entries from a list; --trial only shows it
     tracker.py link FILE        say what existing rounds and marks were made for; --trial only shows it
     tracker.py agent ...        the only command of the agents' ssh key
     tracker.py sync-...         used by sync.py on the computer with the game
@@ -36,7 +37,7 @@ from store import Store
 
 SETTINGS = Path("~/.config/game-tracker/settings.toml")
 DEFAULTS = {"project": "My game", "data": "~/game-tracker-data", "listen": "0.0.0.0", "port": 8765, "low_space_gb": 20,
-            "allow_this_computer": False, "areas": ["Game", "Art", "Music"],
+            "allow_this_computer": False, "areas": ["Game", "Art", "Music", "SFX"], "old_areas": {}, "theme": {},
             "roles": ["planner", "art", "music", "builder", "other"], "reader_roles": ["builder"],
             "role_first": {"art": ["art"], "music": ["music", "effects"]}}
 
@@ -115,7 +116,7 @@ def main():
     commands.add_parser("sync-begin").add_argument("--trial", action="store_true")
     commands.add_parser("sync-photo").add_argument("name")
     commands.add_parser("restore").add_argument("file", type=Path)
-    for name in ("tidy", "import-notes", "link"):
+    for name in ("tidy", "import-notes", "edit-notes", "link"):
         command = commands.add_parser(name)
         command.add_argument("file", type=Path)
         command.add_argument("--trial", action="store_true")
@@ -134,11 +135,11 @@ def main():
                 print(f"Saved {store.backup()}")
             case "restore":
                 print(f"Restored. The state before is in {store.restore(options.file)}")
-            case "tidy" | "import-notes" | "link":
+            case "tidy" | "import-notes" | "edit-notes" | "link":
                 plan = json.loads(options.file.read_text(encoding="utf-8"))
                 if not options.trial:
                     print(f"Saved {store.backup(f'before-{options.command}-' + time.strftime('%Y-%m-%d-%H%M%S'))}")
-                print("\n".join({"tidy": store.review.tidy, "import-notes": store.notes.import_all, "link": store.closing.import_links}[options.command](plan, options.trial)))
+                print("\n".join({"tidy": store.review.tidy, "import-notes": store.notes.import_all, "edit-notes": store.notes.edit_all, "link": store.closing.import_links}[options.command](plan, options.trial)))
             case "sync-photo":
                 folder = store.notes.photos if PHOTO_NAME.fullmatch(options.name) else store.marks.folder if PICTURE_NAME.fullmatch(options.name) else None
                 if folder is None:

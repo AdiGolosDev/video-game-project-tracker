@@ -1,26 +1,21 @@
-// The page itself: loading, requests, errors, the undo bar, and the review page with its sections, tabs,
-// cards, comments, ratings and the enlarged picture.
-// zoom.js moves the enlarged picture, player.js plays the songs, film.js the films with sound effects,
-// dialogs.js holds the dialogs of a card, notes.js draws the tasks and ideas pages, home.js draws Home,
-// Project and Timeline.
-import {
-  count, cutSign, day, fillAgent, fitThumb, isWide, roundName, showBelongs, showHistory, showRename, showSplit, sideways,
-  VERDICTS, wideZoom,
-} from "/dialogs.js";
-import { makeFilm } from "/film.js";
-import { countMarks, showCheck } from "/check.js";
-import { makeLarge } from "/large.js";
-import { makeMarks } from "/marks.js";
-import { makePart } from "/part.js";
-import { makeNotes } from "/notes.js";
+// The page itself: loading, requests, errors, the undo bar, typed text, and which page is shown.
+// topic.js is the view of one topic, library.js its small pictures, rows.js the rows that say what to do.
+// notes.js draws the tasks and ideas pages, home.js Home, Project and Timeline, check.js compares marks.
+// large.js is the enlarged picture, part.js a part of a song, player.js plays the songs, film.js the films with SFX.
+import { makeChecks } from "/check.js";
+import { colour, icon } from "/icons.js";
 import { makeHome } from "/home.js";
+import { makeLarge } from "/large.js";
+import { makeTile, roundOf } from "/library.js";
+import { makeMarks } from "/marks.js";
+import { arrange, element, makeNotes } from "/notes.js";
 import { onOutbox, sendNotes, waitingNotes } from "/outbox.js";
-import { drawWave, now, pause, play, player, seek, setLoop, setOriginal, setVolume, waveform } from "/player.js";
+import { makePart } from "/part.js";
+import { now, pause, play, player, seek, setLoop, setOriginal, setVolume } from "/player.js";
+import { isOpen, makeRow, onRows, showRows } from "/rows.js";
+import { AREAS, draftKey, makeTopic, used } from "/topic.js";
 
 const $ = selector => document.querySelector(selector);
-const STAGE = 300;
-const SWIPE = 50; // This far to the side counts as a swipe
-const SWIPE_EDGE = 24;
 const REFRESH_MS = 5000;
 const PATIENCE_MS = 20000; // A phone that changes networks can leave a request hanging forever
 const SYNC_LATE = 15 * 60; // Seconds
@@ -28,18 +23,17 @@ const DRAFT_MS = 500;
 const UNDO_MS = 10000;
 const MESSAGE_MS = 3000;
 const PHOTO_PATIENCE_MS = 60000;
-const NEWER = "A newer version just arrived. Look at it, then decide.";
-const PAGES = ["home", "project", "timeline", "tasks", "ideas"]; // Besides the review page
-const UNDER_HOME = ["project", "timeline"]; // Pages that are reached from Home
+const PAGES = ["home", "tasks", "library", "topic", "ideas", "project", "timeline"];
+const MENU = { home: "Home", tasks: "Tasks", library: "Library", ideas: "Ideas", project: "Project" };
+const UNDER = { topic: "library", timeline: "project" }; // Which entry of the menu a page belongs to
 
-const used = item => ["finished-inuse", "in-game"].includes(item.folder);
 // The round that still can be worked on
 const working = topic => topic.rounds.find(round => round.state === "open" && round.pieces.some(item => !used(item)));
-// Each tab picks the round of a topic it shows. None: the topic isn't in that tab.
-// Reworked things come back to "To review", so nothing waits unseen in another tab.
-const TABS = {
+// What the library can show. Reworked things come back to "To review", so nothing waits unseen anywhere else
+const FILTERS = {
+  "All": () => true,
   "To review": topic => topic.rounds.find(round => round.status === "review"),
-  "Open marks": topic => marksOf(topic).length ? topic.rounds[0] : undefined,
+  "Open marks": topic => marksOf(topic).length > 0,
   "Keep working": topic => {
     const round = working(topic);
     const wanted = round && (round.status === "keep-working"
@@ -53,24 +47,23 @@ const TABS = {
     const kept = topic.rounds.some(other => other.status === "approved" || other.pieces.some(used));
     return round?.status === "discard" && !kept ? round : undefined;
   },
-  "All": topic => topic.rounds[0],
+  "Without a task": topic => !topic.rounds.some(round => Object.values(belongs).some(links => links.rounds.includes(round.id))),
 };
 let openMarks = []; // Of every topic, whatever its verdict is
 const marksOf = topic => openMarks.filter(mark => mark.topic === topic.id);
-const SECTIONS = {
-  art: { label: "Art", topics: [], tab: "To review" },
-  music: { label: "Music", topics: [], tab: "To review" },
-  effects: { label: "Sound effects", topics: [], tab: "To review" },
-};
+let belongs = {}; // note id -> the rounds and marks that were made for it
+const SECTIONS = Object.fromEntries(Object.entries(AREAS).map(([area, label]) => [area, { label, topics: [], filter: "All" }]));
+const allTopics = () => Object.values(SECTIONS).flatMap(part => part.topics);
 
 const clock = seconds => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 
-// Cards are kept and updated, not rebuilt, so a refresh never eats a comment.
-const cards = new Map(); // topic id -> card
-const looking = new Map(); // topic id -> the round chosen in its card, until the tab changes
+// Views are kept and updated, not rebuilt, so a refresh never eats a comment.
+const views = new Map(); // topic id -> its view, on its own page or in an open row
+const looking = new Map(); // topic id -> the round chosen on its page, until the page is left
 const rounds = new Map(); // round id -> round
-let section = SECTIONS[location.hash.slice(1)] ? location.hash.slice(1) : "art";
-let page = "home"; // or "review", or one of PAGES
+let section = "art"; // Of the library
+let page = "home"; // One of PAGES
+let topicId = null; // The topic whose page is open
 let offline = false;
 let leaving = false;
 // Requests go out one after another, so a rating never overtakes a comment.
@@ -136,6 +129,7 @@ function load() {
         for (const topic of part.topics) {
           for (const round of topic.rounds) {
             rounds.set(round.id, round);
+            Object.defineProperty(round, "topic", { value: topic }); // Not part of the data
             for (const item of round.pieces) item.key = `${area}/${item.folder}/${item.name}`;
           }
         }
@@ -143,10 +137,12 @@ function load() {
       serverDrafts = all.drafts;
       marks.set(all.marks);
       openMarks = all.open_marks;
+      belongs = all.belongs;
       notes.set(all);
       home.set(all);
       drawStatus(all);
-    } catch {
+    } catch (problem) {
+      console.error(problem);
       offline = true;
       showError("Can't reach the tracker. Trying again…");
       return;
@@ -162,7 +158,7 @@ function load() {
     draw();
     large.draw();
     part.draw();
-    if (check?.isOpen()) check.update(openMarks);
+    for (const view of views.values()) view.checking();
     sendWaiting();
   }).catch(console.error);
 }
@@ -190,11 +186,14 @@ function ago(seconds) {
 function drawStatus({ project, last_sync, sync_problem, low_space }) {
   document.title = $("#project").textContent = project;
   const age = Date.now() / 1000 - last_sync;
-  const parts = [last_sync ? `Files from the game's computer: ${ago(age)}${age > SYNC_LATE ? " (it may be asleep)" : ""}` : "No files were sent yet"];
+  const files = last_sync ? `Files from the game's computer: ${ago(age)}${age > SYNC_LATE ? " (it may be asleep)" : ""}` : "No files were sent yet";
+  const parts = [];
   if (sync_problem) parts.push(`The last sync stopped: ${sync_problem}`);
   if (low_space !== null) parts.push(`Only ${low_space} GB free on the server`);
-  $("#status").textContent = parts.join(" · ");
-  $("#status").classList.toggle("warning", Boolean(sync_problem) || low_space !== null);
+  // At the end of the page, because it is rarely interesting. At the top, if something is wrong
+  $("#status").textContent = files;
+  $("#warning").textContent = [...parts, files].join(" · ");
+  $("#warning").hidden = !parts.length;
 }
 
 async function keepFresh() {
@@ -208,7 +207,6 @@ async function keepFresh() {
 const drafts = new Map(); // key -> { number, name, text, base, timer, failed }
 let serverDrafts = {}; // round id -> { file name or "": text }
 
-const draftKey = (number, name) => `draft/${number}/${name}`;
 const serverDraft = (number, name) => serverDrafts[number]?.[name] ?? "";
 
 function setServerDraft(number, name, text) {
@@ -251,7 +249,7 @@ async function sendDraft(entry) {
   } catch {
     entry.failed = true; // The next refresh tries again
   }
-  for (const card of cards.values()) card.drawSaved();
+  for (const view of views.values()) view.drawSaved();
 }
 
 function flushDrafts() {
@@ -292,7 +290,7 @@ const marks = makeMarks({
   post, showError,
   pieceOf: (area, name) => SECTIONS[area].topics.flatMap(topic => topic.rounds).flatMap(round => round.pieces).find(item => item.name === name),
   changed: () => {
-    for (const card of cards.values()) card.drawMarks();
+    for (const view of views.values()) view.drawMarks();
     large.draw();
     part.draw();
   },
@@ -332,720 +330,307 @@ function showUndo(text, id, url = "/api/undo") {
   showBar(text, UNDO_MS, button);
 }
 
-// ---------- The pages ----------
+// ---------- What belongs together ----------
 
-const notes = makeNotes({ get, post, upload, load, sendWaiting, showError, showUndo, showMessage, topicName, placeOf, showTopic, showReview, showMarks });
-
-const home = makeHome({ get, notes, showError, showMessage, showReview, showMarks, openPage });
-
-const inReview = part => part.topics.filter(TABS["To review"]).length;
-const toReview = () => Object.values(SECTIONS).reduce((sum, part) => sum + inReview(part), 0);
-
-// The navigation and, if one of them is open, a page other than the review page
-function drawNotes() {
-  const waiting = toReview();
-  const badges = { review: waiting, tasks: notes.waiting().length };
-  const marked = UNDER_HOME.includes(page) ? "home" : page;
-  for (const [name, update] of pageButtons) update(name === marked, badges[name] || "");
-  const unsent = waitingNotes().length > 0;
-  $("#plus").classList.toggle("waiting", unsent);
-  $("#plus").setAttribute("aria-label", unsent ? "Add. Some notes are not sent yet." : "Add");
-  notes.draw(page, waiting);
-  home.draw(page, waiting);
-}
-
-// Shows what the address says
-function showPage() {
-  const name = location.hash.slice(1);
-  page = PAGES.includes(name) ? name : SECTIONS[name] ? "review" : "home";
-  for (const part of ["#sections", "#tabs", "#search", "#page-review"]) $(part).hidden = page !== "review";
-  for (const other of PAGES) $(`#page-${other}`).hidden = page !== other;
-  if (page !== "review") {
-    // A hidden film would go on sounding. Music has the player bar, so it keeps playing.
-    for (const video of $("#list").querySelectorAll("video")) video.pause();
-    large.close();
-    part.close();
-    $("#sheet").close();
-  }
-  if (SECTIONS[name] && name !== section) {
-    section = name;
-    drawTabs();
-    startAfresh();
-  } else {
-    draw();
-  }
-  home.open();
-}
-
-// A new entry in the browser history, so Back returns to the page before
-function openPage(hash) {
-  if ((location.hash || "#home") !== `#${hash}`) history.pushState(null, "", `#${hash}`);
-  turnPage();
-}
-
-// Another page starts at the top
-function turnPage() {
-  showPage();
-  scrollTo(0, 0);
-}
-
-// To the first section that has something to review
-function showReview() {
-  const name = Object.keys(SECTIONS).find(other => inReview(SECTIONS[other])) ?? section;
-  SECTIONS[name].tab = "To review";
-  openPage(name);
-  drawTabs();
-  startAfresh();
-}
-
-function showMarks() {
-  const name = openMarks.find(mark => mark.answer)?.area ?? "art";
-  SECTIONS[name].tab = "Open marks";
-  $("#search").value = "";
-  openPage(name);
-  drawTabs();
-  startAfresh();
-}
-
-const areaOf = id => Object.keys(SECTIONS).find(name => SECTIONS[name].topics.some(topic => topic.id === id));
+const plural = (number, word) => `${number} ${word}${number === 1 ? "" : "s"}`;
+const openLarge = (key, frame) => large.open(key, false, frame);
+const saidMark = (text, id) => showUndo(text, id, "/api/mark/undo");
 
 // Where a round is, as { topic, text }. Undefined if its files are gone
 function placeOf(id) {
-  for (const topic of Object.values(SECTIONS).flatMap(section => section.topics)) {
-    const round = topic.rounds.find(other => other.id === id);
-    if (round) return { topic: topic.id, text: `${topic.name}, round ${round.number}` };
+  const round = rounds.get(id);
+  return round && { topic: round.topic.id, text: `${round.topic.name}, round ${round.number}` };
+}
+const topicOf = id => allTopics().find(topic => topic.id === id);
+const showTopic = id => { if (topicOf(id)) openPage(`topic/${id}`); };
+
+function showMark(id) {
+  const mark = openMarks.find(other => other.id === id);
+  if (mark) showTopic(mark.topic);
+  else showMessage("This mark is closed. The history of its topic has it.");
+}
+
+function viewOf(topic) {
+  if (!views.has(topic.id)) {
+    views.set(topic.id, makeTopic(topic.area, {
+      act, draw, drafts, forget, get, keepDraft, load, looking, marks, marksOf, notes, openTopic: showTopic, post, sendDraft, serverDraft, setServerDraft, showError, showUndo,
+      large: () => large, part: () => part, others: area => SECTIONS[area].topics,
+    }));
   }
+  return views.get(topic.id);
 }
 
-function topicName(id) {
-  return SECTIONS[areaOf(id)]?.topics.find(topic => topic.id === id).name;
-}
-
-function showTopic(id) {
-  const name = areaOf(id);
-  if (!name) return;
-  SECTIONS[name].tab = "All";
-  $("#search").value = "";
-  openPage(name);
-  drawTabs();
-  startAfresh();
-  const card = cards.get(id)?.element;
-  // Below what stays at the top: the header, or on a phone only the sections
-  if (card) scrollBy(0, card.getBoundingClientRect().top - ($("header").offsetHeight || $("#sections").offsetHeight) - 12);
-}
-
-// ---------- Sections, tabs and the list ----------
-
-function pressable(parent, label, onclick) {
-  const button = document.createElement("button");
-  const number = document.createElement("span");
-  number.className = "count";
-  button.append(label, number);
-  button.onclick = onclick;
-  parent.append(button);
-  return (pressed, value) => {
-    button.setAttribute("aria-pressed", pressed);
-    number.textContent = value;
+// What he can decide about what was made for a task
+function insideOf(links) {
+  return {
+    rate: (links?.rounds ?? []).map(id => rounds.get(id)).filter(round => round?.status === "review"),
+    check: openMarks.filter(mark => mark.answer && links?.marks.includes(mark.id)),
   };
 }
 
-// Another tab shows its own rounds again
-function startAfresh() {
-  looking.clear();
-  for (const card of cards.values()) card.release();
-  scrollTo(0, 0);
+// Small pictures and marks that stand in a row, by the key of the row
+const kept = new Map();
+function keep(key) {
+  if (!kept.has(key)) kept.set(key, { tiles: new Map(), box: element("div", "", "tiles"), checks: makeChecks({ post, load, openLarge, said: saidMark }) });
+  return kept.get(key);
+}
+
+const playSong = (item, sounds) => {
+  if (sounds) pause();
+  else play({ key: item.key, source: item.preview, small: item.small, state: item.token, name: item.name }).catch(problem => showError(`Can't play ${item.name}: ${problem.message}`));
+};
+
+function drawTiles(box, tiles, topics) {
+  const playing = player.playing ? player.key : null;
+  arrange(box, topics.map(topic => {
+    if (!tiles.has(topic.id)) tiles.set(topic.id, makeTile({ open: other => showTopic(other.id), play: playSong }));
+    const tile = tiles.get(topic.id);
+    tile.update(topic, { open: marksOf(topic).length, playing });
+    return tile.element;
+  }));
+}
+
+// Fills an open row with what was made for a task: what waits for a verdict, his marks, and the rest as small pictures
+function drawInside(box, key, links) {
+  const { rate, check } = insideOf(links);
+  const judged = new Map(); // One view per topic. Its next round follows after this one
+  for (const round of rate) if (!judged.has(round.topic.id)) judged.set(round.topic.id, round);
+  const { tiles, box: small, checks } = keep(key);
+  const rest = [...new Set((links?.rounds ?? []).map(id => rounds.get(id)?.topic).filter(Boolean))].filter(topic => !judged.has(topic.id));
+  checks.update(check);
+  arrange(box, [...[...judged.values()].map(showIn), ...check.length || checks.typing() ? [checks.element] : [], ...rest.length ? [small] : []]);
+  drawTiles(small, tiles, rest);
+}
+
+// The view of a topic inside a row
+function showIn(round) {
+  const view = viewOf(round.topic);
+  view.update(round.topic, round, true);
+  return view.element;
+}
+
+// ---------- What waits for him ----------
+
+const waitingRows = new Map(); // key -> the row of a round or mark that is in no waiting task
+
+function waitingRow(key, sign, words, fill) {
+  if (!waitingRows.has(key)) waitingRows.set(key, makeRow(key, sign));
+  const row = waitingRows.get(key);
+  if (row.set(words)) arrange(row.body, [fill()]);
+  return row.root;
+}
+
+// Everything that waits, each as one row. What belongs to a task that is shown here stands only inside it.
+function listWaiting() {
+  const own = notes.waiting();
+  const inside = own.map(note => belongs[note.id]).filter(Boolean);
+  // While something is typed about a round, its row stays
+  const waits = round => round.status === "review" || isOpen(`round/${round.id}`) && views.get(round.topic.id)?.typing();
+  return {
+    own,
+    rate: allTopics().flatMap(topic => topic.rounds.filter(waits)).filter(round => !inside.some(links => links.rounds.includes(round.id))),
+    check: openMarks.filter(mark => mark.answer && !inside.some(links => links.marks.includes(mark.id))),
+  };
+}
+
+function drawWaiting(box) {
+  const { own, rate, check } = listWaiting();
+  arrange(box, [
+    ...rate.map(round => waitingRow(`round/${round.id}`, "rate", {
+      label: "To do:", text: `Rate ${round.topic.name}`, sub: [AREAS[round.topic.area], `round ${round.number}`, round.pieces.length > 1 && plural(round.pieces.length, "file")].filter(Boolean).join(" · "),
+    }, () => showIn(round))),
+    ...check.map(mark => waitingRow(`mark/${mark.id}`, "mark", {
+      label: "To do:", text: `Check if your mark on ${topicOf(mark.topic)?.name ?? mark.name} is fixed`, sub: mark.words && `“${mark.words}”`,
+    }, () => {
+      const { checks } = keep(`mark/${mark.id}`);
+      checks.update([mark]);
+      return checks.element;
+    })),
+    ...notes.rowsFor(own, "waiting"),
+  ]);
+  for (const key of waitingRows.keys()) if (!box.querySelector(`[data-key="${key}"]`)) waitingRows.delete(key);
+  return box.children.length;
+}
+
+// ---------- The pages ----------
+
+const notes = makeNotes({
+  get, post, upload, load, sendWaiting, showError, showUndo, showMessage, placeOf, showTopic, showMark, insideOf, drawInside,
+  topicName: id => topicOf(id)?.name,
+});
+const home = makeHome({ get, notes, showError, showMessage, openPage, showTopic, topicOf, drawWaiting });
+
+// The menu
+function button(label, sign, onclick) {
+  const made = document.createElement("button");
+  const number = document.createElement("span");
+  const words = document.createElement("span");
+  made.type = "button";
+  words.textContent = label;
+  number.className = "badge";
+  made.append(icon(sign), words, number);
+  made.onclick = onclick;
+  $("#pages").append(made);
+  return { made, number };
+}
+const menu = Object.entries(MENU).map(([name, label]) => [name, button(label, name, () => openPage(name))]);
+const plus = button("Add", "add", () => notes.openAdd());
+plus.made.id = "plus";
+plus.number.hidden = true;
+
+function drawMenu() {
+  const { own, rate, check } = listWaiting();
+  const waiting = own.length + rate.length + check.length;
+  for (const [name, { made, number }] of menu) {
+    if (name === (UNDER[page] ?? page)) made.setAttribute("aria-current", "page");
+    else made.removeAttribute("aria-current");
+    number.textContent = name === "home" ? waiting : "";
+    number.hidden = name !== "home" || !waiting;
+  }
+  const unsent = waitingNotes().length > 0;
+  plus.made.classList.toggle("waiting", unsent);
+  plus.made.setAttribute("aria-label", unsent ? "Add. Some notes are not sent yet." : "Add");
+}
+
+// What the address says: { page, area, topic }
+function readAddress() {
+  const [name, id] = location.hash.slice(1).split("/");
+  if (SECTIONS[name]) return { page: "library", area: name };
+  if (name === "topic") return { page: Number(id) ? "topic" : "library", topic: Number(id) };
+  return { page: PAGES.includes(name) ? name : "home" };
+}
+
+// fresh: opened anew and not with Back, so no row is open
+function showPage(fresh) {
+  const address = readAddress();
+  page = address.page;
+  section = address.area ?? section;
+  if (address.topic !== topicId) looking.clear();
+  topicId = address.topic ?? null;
+  for (const other of PAGES) $(`#page-${other}`).hidden = page !== other;
+  // A hidden film would go on sounding. Music has the player bar, so it keeps playing.
+  for (const video of $("main").querySelectorAll("video")) video.pause();
+  large.close();
+  part.close();
+  $("#sheet").close();
+  showRows(page, fresh);
   draw();
+  home.open(page);
 }
 
-function openTab(name) {
-  SECTIONS[section].tab = name;
-  startAfresh();
-  $("#tabs [aria-pressed=true]").scrollIntoView({ block: "nearest", inline: "center" }); // On a phone the row is wider than the screen
+// A new entry in the browser history, so Back returns to the page before, and to the same place on it
+const places = new Map(); // address -> how far down it was
+let shownAddress = location.hash;
+function openPage(hash) {
+  places.set(shownAddress, scrollY);
+  if ((location.hash || "#home") !== `#${hash}`) history.pushState(null, "", `#${hash}`);
+  shownAddress = location.hash;
+  showPage(true);
+  scrollTo(0, 0);
 }
+function goBack() {
+  places.set(shownAddress, scrollY);
+  shownAddress = location.hash;
+  showPage(false);
+  scrollTo(0, places.get(shownAddress) ?? 0);
+}
+$("#back").onclick = () => { if (places.size) history.back(); else openPage("library"); };
 
-function openSection(name) {
-  section = name;
-  history.replaceState(null, "", `#${name}`); // A reload opens the same section
-  drawTabs();
-  startAfresh();
-}
+// ---------- The library ----------
 
-const pageButtons = Object.entries({ home: "Home", review: "Review", tasks: "Tasks", ideas: "Ideas" })
-  .map(([name, label]) => [name, pressable($("#pages"), label, () => openPage(name === "review" ? section : name))]);
-$("#pages").append($("#plus"));
-$("#plus").onclick = () => notes.openAdd();
-const sectionButtons = Object.entries(SECTIONS).map(([name, part]) => [name, pressable($("#sections"), part.label, () => openSection(name))]);
-let tabButtons = [];
-function drawTabs() {
-  $("#tabs").replaceChildren();
-  tabButtons = Object.keys(TABS).filter(name => name !== "Open marks" || section !== "effects").map(name => [name, pressable($("#tabs"), name, () => openTab(name))]);
-}
+const tiles = new Map(); // topic id -> its small picture
+const areaButtons = Object.entries(SECTIONS).map(([name, { label }]) => {
+  const made = element("button");
+  const number = element("span", "", "count");
+  made.type = "button";
+  made.append(label, number);
+  made.onclick = () => {
+    section = name;
+    $("#search").value = "";
+    history.replaceState(null, "", `#${name}`); // A reload opens the same area
+    shownAddress = location.hash;
+    draw();
+  };
+  $("#areas").append(made);
+  return [name, made, number];
+});
+$("#filter").onchange = () => {
+  SECTIONS[section].filter = $("#filter").value;
+  draw();
+};
 
 function matches(topic, words) {
-  if (!words) return true;
   const texts = topic.rounds.flatMap(round => [...round.pieces.flatMap(item => [item.name, ...item.files]), round.last?.comment ?? ""]);
   return [topic.name, ...texts].join("\n").toLowerCase().includes(words);
 }
 
-function draw() {
-  drawNotes();
-  if (page !== "review") return; // Hidden cards can't measure anything
-  const { topics, tab } = SECTIONS[section];
-  const size = (list, name) => list.filter(TABS[name]).length;
-  for (const [name, update] of sectionButtons) update(name === section, inReview(SECTIONS[name]) || "");
-  for (const [name, update] of tabButtons) update(name === tab, size(topics, name));
-
-  const list = $("#list");
-  list.className = section;
-  const focus = list.contains(document.activeElement) ? document.activeElement : null;
-  const typing = focus?.matches("textarea") ? focus.closest(".card") : null;
-  const selection = typing && [focus.selectionStart, focus.selectionEnd];
-  // The card the user looks at stays where it is on the screen. At the very
-  // top nothing is held in place, so new things are seen right away.
-  const top = $("header").offsetHeight || $("#sections").offsetHeight; // On a phone only the sections stay
-  const anchor = typing ?? (scrollY > 0 ? [...list.children].find(card => card.getBoundingClientRect().bottom > top) : null);
-  const anchorTop = anchor?.getBoundingClientRect().top;
-
-  const existing = new Set(Object.values(SECTIONS).flatMap(part => part.topics.map(topic => topic.id)));
-  for (const id of cards.keys()) if (!existing.has(id)) cards.delete(id);
+function drawLibrary() {
+  const { topics, filter } = SECTIONS[section];
   const words = $("#search").value.trim().toLowerCase();
-  const wanted = [];
-  for (const topic of topics) {
-    let card = cards.get(topic.id);
-    const picked = TABS[tab](topic);
-    // A card doesn't leave the tab while the user is typing in it.
-    const inUse = typing && card?.element === typing;
-    if (!inUse && !(picked && matches(topic, words))) continue;
-    if (!card) cards.set(topic.id, card = makeCard(topic.area));
-    card.update(topic, picked);
-    wanted.push(card.element);
+  for (const [name, made, number] of areaButtons) {
+    made.setAttribute("aria-pressed", name === section && !words);
+    number.textContent = SECTIONS[name].topics.length;
   }
-  const keep = new Set(wanted);
-  for (const card of [...list.children]) if (!keep.has(card)) card.remove();
-  wanted.forEach((card, index) => {
-    if (list.children[index] !== card) list.insertBefore(card, list.children[index] ?? null);
-  });
-  $("#empty").hidden = wanted.length > 0;
-  $("#empty").textContent = words ? "Nothing here matches your search." : "Nothing here.";
+  const choices = Object.entries(FILTERS).filter(([name]) => name !== "Open marks" || section !== "effects")
+    .map(([name, test]) => [name, topics.filter(test).length]);
+  const text = JSON.stringify(choices);
+  // Making the choices again would close an open list
+  if ($("#filter").dataset.shows !== text) {
+    $("#filter").dataset.shows = text;
+    $("#filter").replaceChildren(...choices.map(([name, size]) => new Option(`${name} (${size})`, name)));
+  }
+  $("#filter").value = filter;
+  // A search looks everywhere
+  const shown = words ? allTopics().filter(topic => matches(topic, words)) : topics.filter(FILTERS[filter]);
+  drawTiles($("#list"), tiles, shown);
+  $("#empty").hidden = shown.length > 0;
+  $("#empty").textContent = words ? "Nothing matches your search." : "Nothing here. Choose “All” or another area.";
+}
 
-  // Moving a card in the page takes the cursor out of it.
+function drawTopic() {
+  const topic = topicOf(topicId);
+  $("#gone").hidden = Boolean(topic);
+  if (!topic) return $("#topic-place").replaceChildren();
+  const view = viewOf(topic);
+  arrange($("#topic-place"), [view.element]);
+  view.update(topic, roundOf(topic));
+}
+
+// ---------- Drawing ----------
+
+const isShown = made => made.isConnected && made.getClientRects().length > 0;
+
+// What he looks at stays where it is on the screen, and the cursor stays in its field
+function steady(change) {
+  const main = $("main");
+  const focus = main.contains(document.activeElement) ? document.activeElement : null;
+  const selection = focus?.matches("textarea") && [focus.selectionStart, focus.selectionEnd];
+  const top = $("header").offsetHeight;
+  // At the very top nothing is held in place, so new things are seen right away
+  const anchors = (scrollY > 0 || focus?.matches("textarea") ? [...main.querySelectorAll(".todo, .tile, .topic, .held")] : [])
+    .filter(isShown).map(made => ({ made, box: made.getBoundingClientRect() })).filter(({ box }) => box.bottom > top)
+    .sort((a, b) => b.made.contains(focus) - a.made.contains(focus));
+  change();
   if (focus?.isConnected && document.activeElement !== focus) {
     focus.focus({ preventScroll: true });
     if (selection) focus.setSelectionRange(...selection);
   }
-  if (anchor?.isConnected) scrollBy(0, anchor.getBoundingClientRect().top - anchorTop);
+  const anchor = anchors.find(({ made }) => isShown(made));
+  if (anchor) scrollBy(0, anchor.made.getBoundingClientRect().top - anchor.box.top);
 }
 
-// ---------- One card ----------
-
-// A file without a picture: its name without the folder, and its type below
-function labelFile(button, { name, files }) {
-  if (!button.querySelector(".label")) {
-    button.replaceChildren(document.createElement("span"), document.createElement("span"));
-    button.firstChild.className = "label";
-    button.lastChild.className = "type";
-  }
-  button.firstChild.textContent = name.slice(name.lastIndexOf("/") + 1);
-  const types = files.filter(file => file.includes(".")).map(file => file.slice(file.lastIndexOf(".") + 1).toUpperCase());
-  button.lastChild.textContent = [...new Set(types)].join(", ");
+function draw() {
+  const existing = new Set(allTopics().map(topic => topic.id));
+  for (const id of views.keys()) if (!existing.has(id)) views.delete(id);
+  steady(() => {
+    drawMenu();
+    if (page === "library") drawLibrary();
+    else if (page === "topic") drawTopic();
+    notes.draw(page);
+    home.draw(page);
+  });
 }
-
-// Shows a picture in a card. show(item) is called on every refresh, seen() tells which state of the file is visible.
-function makePicture(stage, setDetail) {
-  let source; // undefined until the first update
-  let drawn; // What the stage really shows
-  let shownState = null;
-  let item = null;
-  const show = newItem => {
-    item = newItem;
-    const newSource = item.preview;
-    if (newSource === source) {
-      // Only another file of the item changed, for example the .aseprite
-      if (drawn === source) shownState = item.state;
-      return;
-    }
-    source = newSource;
-    if (!source) {
-      setDetail("");
-      drawn = source;
-      shownState = item.state;
-      stage.textContent = "No preview: needs a PNG or GIF";
-      return;
-    }
-    // The old picture stays until the new one is ready, so nothing flickers.
-    const image = new Image();
-    image.alt = item.name;
-    image.title = "Click to enlarge";
-    image.onload = () => {
-      if (newSource !== source) return;
-      // Loaded while another page is open: there is no room to measure, so the next refresh does it again
-      if (!stage.clientWidth) {
-        source = undefined;
-        return;
-      }
-      drawn = source;
-      shownState = item.state;
-      // Whole-number zoom keeps all pixels the same size. Big images shrink, very wide ones scroll sideways.
-      const wide = isWide(image);
-      const room = wide ? wideZoom(image.naturalHeight, STAGE)
-        : Math.min(stage.clientWidth / image.naturalWidth || 1, STAGE / image.naturalHeight);
-      const zoom = room > 1 ? Math.floor(room) : room;
-      image.width = image.naturalWidth * zoom;
-      image.height = image.naturalHeight * zoom;
-      image.classList.toggle("crisp", zoom >= 1);
-      setDetail(`${image.naturalWidth}x${image.naturalHeight}`);
-      stage.replaceChildren(wide ? sideways(image) : image);
-    };
-    image.onerror = () => {
-      if (newSource !== source) return;
-      drawn = null;
-      shownState = null;
-      setDetail("");
-      stage.textContent = "This image can't be opened";
-    };
-    const { key } = item; // The old picture stays up while another file loads
-    image.onclick = () => large.open(key);
-    image.src = source;
-  };
-  return { show, seen: () => shownState };
-}
-
-// Shows play button and waveform. A click in the waveform plays from there.
-function makeSong(stage, setDetail) {
-  let item = null;
-  let source;
-  let wave;
-  let shape = null;
-  const button = document.createElement("button");
-  const canvas = document.createElement("canvas");
-  button.className = "round";
-  canvas.className = "wave";
-  canvas.title = "Click to play from here";
-  stage.classList.add("song");
-  stage.append(button, canvas);
-
-  const song = () => ({ key: item.key, source, small: item.small, state: item.state, name: item.name });
-  const start = from => play(song(), from).catch(problem => showError(`Can't play ${item.name}: ${problem.message}`));
-  const isCurrent = () => player.key === item.key;
-  button.onclick = () => { if (isCurrent() && player.playing) pause(); else start(); };
-  canvas.onclick = event => { if (shape) start(Math.min(event.offsetX / canvas.clientWidth, 0.9999) * shape.duration); };
-
-  function redraw() {
-    const playing = isCurrent() && player.playing;
-    button.textContent = playing ? "❚❚" : "▶";
-    button.setAttribute("aria-label", `${playing ? "Pause" : "Play"} ${item.name}`);
-    stage.closest(".card").classList.toggle("playing", playing);
-    if (shape && canvas.clientWidth) drawWave(canvas, shape, isCurrent() ? now() / player.duration : 0);
-  }
-  new ResizeObserver(() => { if (item) redraw(); }).observe(canvas);
-
-  const show = newItem => {
-    // Another song of the round: nothing of the one before stays
-    if (item && item.key !== newItem.key) {
-      wave = undefined;
-      shape = null;
-      canvas.width = canvas.width;
-      setDetail("");
-    }
-    item = newItem;
-    source = item.preview;
-    if (item.wave === wave) return;
-    const wanted = wave = item.wave;
-    shape = null;
-    if (!wanted) {
-      setDetail("no waveform");
-      return;
-    }
-    waveform(wanted).then(result => {
-      if (wanted !== wave) return;
-      shape = result;
-      setDetail(`${result.duration.toFixed(1)} s`);
-      redraw();
-    }, () => { if (wanted === wave) wave = undefined; }); // The next refresh tries again
-  };
-  // While an older version still sounds, a rating is about that one.
-  return { show, redraw, seen: () => isCurrent() ? player.state : item.state };
-}
-
-// Calls back with 1 or -1 after a swipe to the left or right. Wide pictures scroll sideways themselves, and at the edge
-// of the screen a swipe belongs to the phone.
-function onSwipe(stage, callback) {
-  let from = null;
-  stage.addEventListener("touchstart", event => {
-    const [touch] = event.touches;
-    const free = event.touches.length === 1 && !event.target.closest(".sideways") && (visualViewport?.scale ?? 1) < 1.01
-      && touch.clientX > SWIPE_EDGE && touch.clientX < innerWidth - SWIPE_EDGE;
-    from = free ? touch : null;
-  }, { passive: true });
-  stage.addEventListener("touchend", event => {
-    if (!from) return;
-    const x = event.changedTouches[0].clientX - from.clientX;
-    const y = event.changedTouches[0].clientY - from.clientY;
-    from = null;
-    if (Math.abs(x) > SWIPE && Math.abs(x) > 2 * Math.abs(y)) callback(x < 0 ? 1 : -1);
-  }, { passive: true });
-  stage.addEventListener("touchcancel", () => { from = null; });
-}
-
-let check = null; // The dialog that compares marks
-
-// Returns the card of one topic. update(topic, round) shows its newest state.
-function makeCard(area) {
-  const card = $("#card").content.cloneNode(true).firstElementChild;
-  const find = selector => card.querySelector(selector);
-  const box = find("textarea");
-  const saved = find(".saved");
-  const send = find(".send");
-  const strip = find(".strip");
-  const select = find("select");
-  const ratingButtons = [...card.querySelectorAll("[data-rating]")];
-  const scopeButtons = [...card.querySelectorAll("[data-scope]")];
-  let topic = null;
-  let round = null;
-  let item = null; // The file on the stage
-  let paintedRound = null;
-  let chosen = null; // The file tapped in the strip
-  let scope = "whole";
-  let target = null; // { number, name } the box belongs to
-  let boxKey = null;
-  let before = ""; // What the box held before the last key
-  let busy = false;
-  let detail = "";
-
-  const showInfo = () => { find(".files").textContent = [detail, item.files.join(", ")].filter(Boolean).join(" · "); };
-  const setDetail = text => { detail = text; showInfo(); };
-  const song = area === "music" ? makeSong(find(".stage"), setDetail) : null;
-  const film = area === "effects" ? makeFilm(find(".stage"), {
-    onversion: version => { find("[data-rating=approved]").textContent = `Approve ${version}`; },
-    onplay: () => { if (player.playing) pause(); }, // Never a song and a film at once
-    onerror: showError,
-  }) : null;
-  const { show, seen } = song ?? film ?? makePicture(find(".stage"), setDetail);
-
-  function drawSaved() {
-    saved.textContent = drafts.has(boxKey) ? "Not saved yet" : box.value ? "Draft saved" : "\u00a0";
-    const { length } = unsentMarks();
-    send.disabled = busy || !box.value.trim() && !length;
-    send.textContent = `Send ${[(box.value.trim() || !length) && "comment", length && (length === 1 ? "1 mark" : `${length} marks`)].filter(Boolean).join(" and ")}`;
-  }
-
-  // The marks that go along with what he says now
-  const unsentMarks = () => area !== "effects" && round ? marks.unsent(area, scope === "file" ? [item.name] : round.pieces.map(piece => piece.name)) : [];
-
-  function drawMarks() {
-    if (area === "effects" || !round) return;
-    const row = find(".marks");
-    row.hidden = !item.preview;
-    const mine = unsentMarks();
-    const older = mine.filter(mark => !round.pieces.some(piece => piece.name === mark.name && piece.token === mark.version)).length;
-    const open = marksOf(topic);
-    const plural = number => number === 1 ? "1 mark" : `${number} marks`;
-    row.querySelector(".info").textContent = [
-      mine.length && `${plural(mine.length)} not sent yet${older ? ` (${older} on an earlier version)` : ""}`,
-    ].filter(Boolean).join(" · ");
-    const button = row.querySelector(".check-marks");
-    button.hidden = !open.length;
-    button.textContent = countMarks(open);
-    button.classList.toggle("primary", open.some(mark => mark.answer));
-    drawSaved();
-  }
-  const markSpot = find(".marks .mark-spot");
-  if (area === "music") markSpot.textContent = "Mark a part";
-  markSpot.onclick = () => { if (area === "music") part.open(topic.name, item); else large.open(item.key, true); };
-  find(".check-marks").onclick = () => {
-    check = showCheck(topic, openMarks, { post, load, openLarge: (key, frame) => large.open(key, false, frame) });
-  };
-
-  box.oninput = () => {
-    const entry = drafts.get(boxKey) ?? { ...target, base: before };
-    entry.text = before = box.value;
-    keepDraft(entry);
-    drawSaved();
-  };
-  box.onblur = () => {
-    const entry = drafts.get(boxKey);
-    if (entry?.timer) sendDraft(entry);
-  };
-
-  async function say(rating) {
-    if (busy) return;
-    if (seen() !== item.token) return showError(NEWER);
-    const { number, name } = target;
-    const key = boxKey;
-    const text = box.value;
-    const data = { number, token: name ? item.token : round.token, comment: text };
-    if (name) Object.assign(data, { name, folder: item.folder });
-    if (rating) Object.assign(data, { rating, version: film?.version() });
-    const files = name ? 1 : round.applies_to.length || 1;
-    const marked = unsentMarks();
-    const sentMarks = marked.length === 1 ? "1 mark" : `${marked.length} marks`;
-    const said = rating || text.trim()
-      ? `${topic.name}: ${rating ? VERDICTS[rating].toLowerCase() : "comment sent"}, ${count(files)}${marked.length ? `, ${sentMarks}` : ""}`
-      : `${topic.name}: ${sentMarks} sent`;
-    const waiting = drafts.get(key);
-    if (waiting) {
-      clearTimeout(waiting.timer);
-      waiting.failed = false; // Else a refresh could save it again after it was said
-    }
-    busy = true;
-    drawButtons();
-    try {
-      if (marked.length) data.marks = await marks.ready(area, name ? [name] : round.pieces.map(piece => piece.name));
-      const { id } = await post("/api/say", data);
-      setServerDraft(number, name, "");
-      const entry = drafts.get(key);
-      // Text typed while this ran stays
-      if (!entry || entry.text === text) {
-        forget(key);
-        if (boxKey === key && box.value === text) box.value = before = "";
-      } else {
-        // Only what was added is new
-        if (entry.text.startsWith(text)) entry.text = entry.text.slice(text.length).trimStart();
-        entry.base = "";
-        if (boxKey === key) box.value = before = entry.text;
-        keepDraft(entry);
-      }
-      showError("");
-      showUndo(said, id);
-      await load();
-    } catch (problem) {
-      showError(`Not sent: ${problem.message}`);
-      const entry = drafts.get(key);
-      if (entry) sendDraft(entry);
-    } finally {
-      busy = false;
-      drawButtons();
-    }
-  }
-  for (const button of ratingButtons) button.onclick = () => say(button.dataset.rating);
-  send.onclick = () => say();
-
-  function drawButtons() {
-    for (const button of ratingButtons) button.disabled = busy;
-    drawSaved();
-  }
-
-  for (const button of scopeButtons) {
-    button.onclick = () => {
-      scope = button.dataset.scope;
-      paint();
-    };
-  }
-
-  select.onchange = () => {
-    looking.set(topic.id, Number(select.value));
-    draw();
-  };
-
-  // A button of the card that sorts by hand
-  async function sort(button, url, data) {
-    button.disabled = true;
-    try {
-      await act(url, data);
-    } catch (problem) {
-      showError(`Not done: ${problem.message}`);
-    } finally {
-      button.disabled = false;
-    }
-  }
-  const yes = find(".hint .yes");
-  const no = find(".hint .no");
-  yes.onclick = () => {
-    const { rounds: numbers, topic: known, name } = round.hint;
-    sort(yes, "/api/join", known === null ? { numbers, name } : { numbers, topic: known });
-  };
-  no.onclick = () => sort(no, "/api/alone", { numbers: round.hint.rounds });
-
-  // Another file of the round on the stage. Only what is shown changes, like a tap in the strip.
-  function pick(piece) {
-    chosen = piece;
-    paint();
-    const button = strip.querySelector("[aria-pressed=true]");
-    if (!button) return;
-    const [from, to] = [strip.getBoundingClientRect(), button.getBoundingClientRect()];
-    if (to.left < from.left || to.right > from.right) strip.scrollLeft += to.left - from.left - (from.width - to.width) / 2;
-  }
-  function turn(direction) {
-    const { pieces } = round;
-    pick(pieces[(pieces.indexOf(item) + direction + pieces.length) % pieces.length]);
-  }
-  const turnButtons = area === "art" ? [...card.querySelectorAll(".turn")] : [];
-  for (const button of turnButtons) button.onclick = () => turn(Number(button.dataset.turn));
-  if (area === "art") onSwipe(find(".stage"), turn);
-
-  const more = Object.fromEntries([...card.querySelectorAll("[data-more]")].map(button => [button.dataset.more, button]));
-  more.history.onclick = () => showHistory(topic, get);
-  more.state.onclick = () => sort(more.state, "/api/state", { number: round.id, state: round.state === "open" ? "aside" : "open" });
-  more.rename.onclick = () => showRename(topic, act);
-  more.main.onclick = () => sort(more.main, "/api/main", { number: round.id, name: item.name });
-  more.belongs.onclick = () => showBelongs(round, SECTIONS[area].topics.filter(other => other.id !== topic.id), act);
-  more.split.onclick = () => showSplit(round, act);
-  more.note.onclick = () => notes.openAdd(topic);
-  more.task.onclick = () => notes.showTasks(round.id, `${topic.name}, round ${round.number}`);
-  if (area !== "art") more.main.textContent = "Use this file as the main one";
-
-  function drawStrip() {
-    strip.hidden = round.pieces.length < 2;
-    const pieces = strip.hidden ? [] : round.pieces;
-    const keys = pieces.map(piece => piece.key).join("\n");
-    // The buttons are only made again when the files change, so the small previews don't reload.
-    if (strip.dataset.keys !== keys) {
-      strip.dataset.keys = keys;
-      strip.replaceChildren(...pieces.map(() => document.createElement("button")));
-    }
-    pieces.forEach((piece, index) => {
-      const button = strip.children[index];
-      const picture = area === "art" && Boolean(piece.preview);
-      if (picture) {
-        let image = button.querySelector("img");
-        if (!image) {
-          image = document.createElement("img");
-          const sign = cutSign();
-          sign.hidden = true;
-          image.loading = "lazy";
-          image.alt = "";
-          image.onload = () => fitThumb(image, sign);
-          button.replaceChildren(image, sign);
-        }
-        if (image.getAttribute("src") !== piece.preview) image.src = piece.preview;
-      } else if (area === "art") {
-        labelFile(button, piece);
-      } else {
-        button.textContent = piece.name;
-      }
-      const marks = [
-        piece.needs && "needs a verdict",
-        piece.own && `own verdict: ${VERDICTS[piece.rating]}`,
-        used(piece) && "in the game",
-      ].filter(Boolean);
-      button.title = [piece.name, ...marks].join(", ");
-      button.setAttribute("aria-label", button.title);
-      button.classList.toggle("picture", picture);
-      button.classList.toggle("plain", area === "art" && !picture);
-      button.classList.toggle("needs", piece.needs);
-      button.classList.toggle("used", used(piece));
-      if (piece.own) button.dataset.own = piece.rating;
-      else delete button.dataset.own;
-      button.setAttribute("aria-pressed", piece === item);
-      button.onclick = () => pick(piece);
-    });
-  }
-
-  function drawTitle() {
-    find("h2").textContent = topic.name;
-    const several = topic.rounds.length > 1;
-    find(".number").hidden = several || round.number <= 1;
-    find(".number").textContent = `Round ${round.number}`;
-    select.hidden = !several;
-    const names = topic.rounds.map(other => `${other.id} ${roundName(other)}`).join("\n");
-    // Making the choices again would close an open list
-    if (select.dataset.names !== names) {
-      select.dataset.names = names;
-      select.replaceChildren(...topic.rounds.map(other => new Option(roundName(other), other.id)));
-    }
-    select.value = round.id;
-  }
-
-  function drawHint() {
-    const { hint } = round;
-    find(".hint").hidden = !hint;
-    if (!hint) return;
-    find(".hint span").textContent = hint.topic === null ? `These ${hint.rounds.length} may belong together.` : `Is this a new round of ${hint.name}?`;
-    yes.textContent = hint.topic === null ? `Join as ${hint.name}` : "Yes";
-  }
-
-  function drawAgent() {
-    const { agent } = round;
-    find(".agent").hidden = !agent;
-    if (agent) fillAgent(find(".agent"), agent);
-  }
-
-  function drawLast() {
-    const last = scope === "file" && item.last || round.last;
-    find(".last").hidden = !last;
-    if (!last) return;
-    const when = round.status === "review" ? "You said last time" : last.at ? `You said on ${day(last.at)}` : "You said before the tracker";
-    const verdict = last.rating ? ` ${[VERDICTS[last.rating], last.version].filter(Boolean).join(" ")}` : "";
-    find(".last .info").textContent = `${when}:${verdict}`;
-    find(".last p").textContent = last.comment ?? "";
-  }
-
-  function paint() {
-    if (round.id !== paintedRound) {
-      paintedRound = round.id;
-      chosen = null;
-      scope = "whole";
-    }
-    // The same file stays, also after it moved to another folder
-    item = round.pieces.find(piece => piece.key === chosen?.key)
-      ?? round.pieces.find(piece => piece.name === chosen?.name)
-      ?? round.pieces.find(piece => piece.name === round.main);
-    chosen = item;
-    if (round.pieces.length < 2) scope = "whole";
-    const name = scope === "file" ? item.name : "";
-
-    show({ ...item, state: item.token });
-    showInfo();
-    for (const button of turnButtons) button.hidden = round.pieces.length < 2;
-    drawStrip();
-    drawTitle();
-    find(".moving").hidden = !item.moving;
-    find(".moving").textContent = item.moving ?? "";
-    find(".updated").hidden = !item.changed_since_rating;
-    drawHint();
-    drawAgent();
-    drawLast();
-    notes.fillTopic(find(".topic-notes"), topic.id, topic.rounds.map(other => other.id));
-
-    const onlyUsed = name ? used(item) : round.pieces.every(used);
-    find(".scope").hidden = round.pieces.length < 2;
-    for (const button of scopeButtons) button.setAttribute("aria-pressed", button.dataset.scope === scope);
-    const applies = find(".applies");
-    applies.hidden = Boolean(name) || !round.applies_to.length;
-    applies.textContent = `Applies to ${count(round.applies_to.length)}`
-      + (round.own ? `, ${round.own} ${round.own === 1 ? "has its" : "have their"} own verdict` : "");
-
-    target = { number: round.id, name };
-    const key = draftKey(round.id, name);
-    const entry = drafts.get(key);
-    // Never replace text the user is writing or that isn't saved yet.
-    if (key !== boxKey || !entry && document.activeElement !== box) {
-      boxKey = key;
-      box.value = before = entry ? entry.text : serverDraft(round.id, name);
-    }
-
-    const rating = name ? item.rating : round.rating;
-    for (const button of ratingButtons) button.setAttribute("aria-pressed", button.dataset.rating === rating);
-    find(".ratings").classList.toggle("unused", onlyUsed); // Keeps its room, so the cards of a row stay level
-    find(".in-game").hidden = !onlyUsed;
-    more.state.textContent = round.state === "open" ? "Put aside" : "Bring back";
-    more.main.hidden = round.pieces.length < 2 || item.name === round.main;
-    more.split.hidden = new Set(round.pieces.map(piece => piece.name)).size < 2;
-    drawMarks();
-    drawButtons();
-    song?.redraw();
-  }
-
-  function update(newTopic, picked) {
-    topic = newTopic;
-    const same = id => topic.rounds.find(other => other.id === id);
-    // While something is typed here, the card doesn't jump to another round.
-    const held = round && (document.activeElement === box || drafts.has(boxKey)) ? same(round.id) : undefined;
-    round = same(looking.get(topic.id)) ?? held ?? picked ?? same(round?.id) ?? topic.rounds[0];
-    paint();
-  }
-  return {
-    element: card, update, drawSaved, drawMarks, redraw: song?.redraw,
-    round: () => round,
-    release: () => { round = null; },
-    turn: turnButtons.length ? direction => { if (round.pieces.length > 1) turn(direction); } : null,
-    pick: key => {
-      const piece = round?.pieces.find(other => other.key === key);
-      if (piece && piece !== item) pick(piece);
-    },
-    plays: key => area === "music" && item?.key === key,
-  };
-}
+onRows(draw);
 
 // ---------- The enlarged picture ----------
 
@@ -1053,8 +638,8 @@ function makeCard(area) {
 function largePieces(key) {
   return SECTIONS.art.topics.flatMap(topic => {
     const open = topic.rounds.find(round => round.pieces.some(item => item.key === key));
-    const card = cards.get(topic.id);
-    const round = open ?? (card?.element.isConnected ? card.round() : null);
+    const view = views.get(topic.id);
+    const round = open ?? (view && isShown(view.element) ? view.round() : null);
     return round ? round.pieces.filter(item => item.preview).map(item => ({ topic, item })) : [];
   });
 }
@@ -1062,9 +647,9 @@ function largePieces(key) {
 const large = makeLarge({
   marks,
   pieces: largePieces,
-  // The card shows what was looked at last
+  // The view shows what was looked at last
   closed: key => {
-    for (const card of cards.values()) if (card.element.isConnected) card.pick(key);
+    for (const view of views.values()) if (isShown(view.element)) view.pick(key);
     draw();
   },
 });
@@ -1085,12 +670,13 @@ function drawBar() {
 let ticking = false;
 function tick() {
   drawBar();
-  for (const card of cards.values()) if (card.plays(player.key)) card.redraw();
+  for (const view of views.values()) if (view.plays(player.key)) view.redraw();
   ticking = player.playing;
   if (ticking) requestAnimationFrame(tick);
 }
 player.onchange = () => {
-  for (const card of cards.values()) card.redraw?.();
+  for (const view of views.values()) view.redraw?.();
+  if (page === "library") drawLibrary();
   part.draw();
   drawBar();
   if (!ticking) tick();
@@ -1124,25 +710,25 @@ addEventListener("keydown", event => {
     togglePlay();
   } else if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && !event.shiftKey
     && !document.querySelector("dialog[open]") && !event.target.closest("input, textarea, select, video")) {
-    // The card the keyboard is on, else the one under the mouse
-    const all = [...cards.values()].filter(card => card.element.isConnected && card.turn);
-    const card = all.find(({ element }) => element.querySelector(":focus-visible")) ?? all.find(({ element }) => element.matches(":hover"));
-    if (!card) return;
+    // The view the keyboard is on, else the one under the mouse, else the first
+    const all = [...views.values()].filter(view => isShown(view.element) && view.turn);
+    const view = all.find(({ element }) => element.querySelector(":focus-visible")) ?? all.find(({ element }) => element.matches(":hover")) ?? all[0];
+    if (!view) return;
     event.preventDefault();
-    card.turn(event.key === "ArrowRight" ? 1 : -1);
+    view.turn(event.key === "ArrowRight" ? 1 : -1);
   }
 });
 
 $("#search").oninput = draw;
-addEventListener("popstate", turnPage);
+addEventListener("popstate", goBack);
 history.scrollRestoration = "manual";
-onOutbox(drawNotes);
+$("meta[name=theme-color]").content = colour("page");
+onOutbox(draw);
 // The page ends above the player, the undo bar and errors
 new ResizeObserver(() => document.documentElement.style.setProperty("--bottom", `${$("#bottom").offsetHeight}px`)).observe($("#bottom"));
 // Warn before closing the page while typed text isn't on the server yet.
 addEventListener("beforeunload", event => { if ((drafts.size || marks.waiting()) && !leaving) event.preventDefault(); });
 // Browsers slow down timers of hidden tabs, so catch up when the user returns.
 addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
-drawTabs();
-showPage();
+showPage(true);
 keepFresh();
