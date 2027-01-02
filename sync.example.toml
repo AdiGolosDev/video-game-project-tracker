@@ -4,11 +4,10 @@ host = "my-server"                  # A name that works with ssh without typing 
 addresses = ["192.0.2.10", "198.51.100.10"]  # Tried in this order: at home, then away over the VPN
 known_hosts = "~/.config/game-tracker/known_hosts"  # One line: game-tracker-server, then type and key of the server
 user = "me"                         # The name on the server
-agent_key = "~/.config/game-tracker/agent_key"  # See "Agents" in the README
+agent_key = "~/.config/game-tracker/agent_key"  # See docs/agents.md
 programs = ["Godot"]                # The background job syncs while one is open for the game, or after a file changed
 tracker = "tracker/tracker.py"      # Where the code is on the server
-old_viewer_port = 8765              # The sync refuses to run while something answers here. 0: don't check
-status_file = "viewer/tracker-status.md"  # Inside the game's folder; git must ignore it there
+status_file = "tracker-status.md"  # A copy for agents without a connection, in the folder of the game. Let git ignore it
 code_history = true                 # Also keep every branch of the game's git repo on the server
 
 # Copied completely

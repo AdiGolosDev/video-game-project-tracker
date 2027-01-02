@@ -1,6 +1,6 @@
 """What agents can do: read a short brief and news, add tasks and phases, hand things over, name rounds, report.
 
-Everything arrives as one command line, over an ssh key that can do nothing else (see README). It is split and
+Everything arrives as one command line, over an ssh key that can do nothing else (see docs/agents.md). It is split and
 checked here and never reaches a shell. What only the user may do doesn't exist here, so it can't be asked for.
 A role is a name the caller types, out of those in the settings. It prevents mistakes, it doesn't prove who it was.
 """

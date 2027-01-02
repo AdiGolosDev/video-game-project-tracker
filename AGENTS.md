@@ -38,6 +38,7 @@ If `private/NEXT.md` exists, read it first: it says what is live, what is half d
 - The main agent does login, file access, sync, moving files, history and restoring itself. It reviews every change by the builder before committing.
 
 ## Code
+- What someone starts lies in the main folder: `tracker.py`, `sync.py`, `agent.py`, `demo.py`. Services, keys and settings name them, so they stay there. All other Python files are in `game_tracker/`, the page is in `web/`.
 - Python standard library, SQLite and plain JavaScript. No framework and no build step.
 - Project name, areas and colours come from a settings file. In the page every colour is a named one from the top of `web/style.css`, and it has one meaning. It always comes with a sign or a word.
 - People read "SFX". In the code it is `effects`.
