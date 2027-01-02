@@ -1,5 +1,7 @@
 # Settings of the tracker on the server. Copy to ~/.config/game-tracker/settings.toml
 project = "My game"
+# The name in several colours: its parts in order, each with a name from the top of web/style.css
+# name_colours = [["My ", "text"], ["game", "main"]]
 data = "~/game-tracker-data"   # Never inside the folder with the code
 port = 8765
 areas = ["Game", "Art", "Music", "SFX"]  # To sort tasks and ideas

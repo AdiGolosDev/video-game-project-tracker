@@ -110,6 +110,17 @@ def theme_css(theme):
     return ":root { " + " ".join(f"--{name}: {value};" for name, value in theme.items()) + " }\n"
 
 
+def name_colours(project, parts):
+    """The name of the project in parts, each with one of COLOURS. One mistake, and the whole name has the colour of the text."""
+    if not parts:
+        return [[project, "text"]]
+    if not isinstance(parts, list) or not all(isinstance(part, list) and len(part) == 2 and isinstance(part[0], str) and part[1] in COLOURS for part in parts) \
+            or "".join(part[0] for part in parts) != project:
+        print(f"name_colours in the settings is not used: its parts must give the name of the project together, each with one of {', '.join(COLOURS)}", file=sys.stderr, flush=True)
+        return [[project, "text"]]
+    return parts
+
+
 def is_own_address(address):
     """Only an address of this computer can be used to open a socket here."""
     with socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET) as probe:
@@ -137,6 +148,7 @@ class TrackerServer(ThreadingHTTPServer):
         self.store = store
         self.networks = [ipaddress.ip_network(network) for network in settings["networks"]]
         self.theme = theme_css(settings.get("theme")).encode()
+        self.name_colours = name_colours(settings["project"], settings.get("name_colours"))
         self.failures = {}  # address -> times of wrong passwords
         self.failures_lock = threading.Lock()
         super().__init__((settings["listen"], settings["port"]), Handler)
@@ -222,7 +234,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_page(*PAGE[path])
         elif path == "/api/all":
             store = self.server.store
-            body = {"project": self.server.settings["project"], "lists": store.review.lists(), "drafts": store.review.drafts(),
+            body = {"project": self.server.settings["project"], "name_colours": self.server.name_colours, "lists": store.review.lists(), "drafts": store.review.drafts(),
                     "marks": store.marks.for_page(), "open_marks": store.marks.open_for_page(), "notes": store.notes.all(), "belongs": store.closing.for_page(), "areas": self.server.settings["areas"],
                     "sessions": store.timeline.newest_session(),
                     "low_space": self.server.low_space(), **store.status()}

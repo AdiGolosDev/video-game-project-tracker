@@ -12,11 +12,12 @@
   --checks-1: #3a3f4a; --checks-2: #30343e; /* Behind what is transparent */
   --error: #7a2631;
   --checks: repeating-conic-gradient(var(--checks-1) 0 25%, var(--checks-2) 0 50%) 0 0 / 20px 20px;
+  --width: 1080px; /* Of the menu and of every page, so both have the same edges */
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 /* Both have the page's colour and fill the window: an extension can give html a colour of its own, and that would show below a short page. */
-html { background: var(--page); -webkit-tap-highlight-color: transparent; }
+html { background: var(--page); scrollbar-gutter: stable; -webkit-tap-highlight-color: transparent; } /* Long and short pages stand at the same place */
 /* The script keeps the scroll position itself, so the browser must not. */
 body { display: flow-root; min-height: 100vh; min-height: 100dvh; overflow-anchor: none; margin: 0; padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); background: var(--page); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
 h1, h2, h3, p { margin: 0; text-wrap: pretty; overflow-wrap: anywhere; }
@@ -60,8 +61,13 @@ summary:hover { color: var(--text); }
 .status.review { color: var(--wait); } .status.approved { color: var(--good); } .status.keep-working { color: var(--again); } .status.discard { color: var(--no); }
 .status.marks { color: var(--mark); } .status.used, .status.aside, .status.replaced { color: var(--dim); }
 
-header { display: flex; align-items: center; gap: 18px; max-width: 1180px; margin: 0 auto; padding: 12px 20px; }
-#pages { display: flex; flex: 1; gap: 4px; }
+/* The name stands at the edge of the window, outside the menu's line. Without room beside the menu it gets a line of its own. */
+header { position: relative; padding: 12px 20px; }
+#name { min-height: 1.2em; margin-bottom: 8px; line-height: 1.2; }
+@media (min-width: 1400px) {
+  #name { position: absolute; top: 50%; left: 20px; max-width: calc((100% - var(--width)) / 2 - 36px); margin: 0; transform: translateY(-50%); }
+}
+#pages { display: flex; gap: 4px; max-width: var(--width); margin: 0 auto; }
 #pages button { position: relative; display: flex; align-items: center; gap: 9px; border-color: transparent; color: var(--dim); }
 #pages button:hover { color: var(--text); }
 #pages [aria-current] { background: var(--chosen); color: var(--on-chosen); }
@@ -71,8 +77,8 @@ header { display: flex; align-items: center; gap: 18px; max-width: 1180px; margi
 #plus.waiting::after { content: ""; position: absolute; top: -5px; right: -5px; width: 13px; height: 13px; border: 2px solid var(--page); border-radius: 50%; background: var(--wait); }
 .badge { display: inline-grid; flex: none; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 99px; background: var(--mark); color: var(--on-mark); font-size: 13px; font-weight: 700; }
 
-main { max-width: 1180px; margin: 0 auto; padding: 8px 20px calc(var(--bottom, 0px) + env(safe-area-inset-bottom) + 40px); }
-.column { max-width: 820px; margin: 0 auto; }
+main { max-width: calc(var(--width) + 40px); margin: 0 auto; padding: 8px 20px calc(var(--bottom, 0px) + env(safe-area-inset-bottom) + 40px); }
+.column :is(.said, .excerpt) { max-width: 46em; } /* Longer lines are hard to read */
 .column > h2, .column > section > h2, .column > div > section > h2 { margin: 30px 0 12px; }
 .column > h2:first-child { margin-top: 8px; }
 .column > section h3 { margin: 16px 0 8px; color: var(--dim); }
