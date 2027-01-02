@@ -18,6 +18,7 @@ import contextlib
 import json
 import os
 import shutil
+import signal
 import tempfile
 import threading
 import time
@@ -116,6 +117,9 @@ def main():
     parser.add_argument("--no-browser", action="store_true", help="don't open the page")
     options = parser.parse_args()
     os.umask(0o077)
+    for name in ("SIGTERM", "SIGHUP"):  # A closed window ends it like Ctrl+C, so its files are deleted, too
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.default_int_handler)
     with contextlib.ExitStack() if options.folder else tempfile.TemporaryDirectory(prefix="tracker-demo-") as temporary:
         folder = (options.folder or Path(temporary)).expanduser().resolve()
         file = prepare(folder)
