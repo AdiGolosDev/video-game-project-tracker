@@ -30,10 +30,6 @@ The rounds, marks and comments in it are real: this is how its slime, dragon and
 
 One person who makes a game with AI agents and wants art, music, sound and tasks in one place.
 
-If you only want to review files, one of these fits you better:
-- [asset-review](https://github.com/Hexbit-Studios/asset-review) starts with one command in any art folder and can show 3D models and Aseprite files.
-- [Spiffa](https://github.com/spiffa/spiffa) reviews images, 3D, video, sound, text and code, and connects to many agents.
-
 I'm building this for my own game. I wanted help from agents without ending up with "AI slop". No tool can promise that, but here nothing counts as good until I have said so.
 
 ## Limits
