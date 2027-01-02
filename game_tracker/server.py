@@ -17,14 +17,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-import agents
-import library
-from marks import LARGEST_PICTURE, LARGEST_SOUND
-from notes import LONGEST_PHOTO, PHOTO_NAME
-from review import Refused
-from store import SESSION_DAYS
+from game_tracker import agents
+from game_tracker import library
+from game_tracker.marks import LARGEST_PICTURE, LARGEST_SOUND
+from game_tracker.notes import LONGEST_PHOTO, PHOTO_NAME
+from game_tracker.review import Refused
+from game_tracker.store import SESSION_DAYS
 
-WEB = Path(__file__).resolve().parent / "web"
+WEB = Path(__file__).resolve().parent.parent / "web"
 # What the pages consist of: address -> (file, type)
 OPEN_PAGE = {
     "/login": ("login.html", "text/html"),

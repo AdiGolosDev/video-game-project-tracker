@@ -25,12 +25,12 @@ import traceback
 import webbrowser
 from pathlib import Path
 
-import receive
+from game_tracker import receive
 import sync
 import tracker
 from demo_game import songs
-from server import Handler, TrackerServer
-from store import Store
+from game_tracker.server import Handler, TrackerServer
+from game_tracker.store import Store
 
 CODE = Path(__file__).resolve().parent
 FILES = CODE / "demo_game/files"

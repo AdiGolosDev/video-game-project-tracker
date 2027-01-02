@@ -16,7 +16,7 @@ import time
 import unicodedata
 from pathlib import Path
 
-import connection
+from game_tracker import connection
 import sync
 
 SETTINGS = sync.SETTINGS

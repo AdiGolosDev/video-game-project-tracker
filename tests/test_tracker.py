@@ -27,17 +27,17 @@ from pathlib import Path
 CODE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CODE))
 
-import connection  # noqa: E402
+from game_tracker import connection  # noqa: E402
 import agent  # noqa: E402
-import agents  # noqa: E402
-import hearing  # noqa: E402
-import history  # noqa: E402
-import library  # noqa: E402
-import receive  # noqa: E402
-import server  # noqa: E402
-from server import TrackerServer  # noqa: E402
-from review import Refused, split_name  # noqa: E402
-from store import Store  # noqa: E402
+from game_tracker import agents  # noqa: E402
+from game_tracker import hearing  # noqa: E402
+from game_tracker import history  # noqa: E402
+from game_tracker import library  # noqa: E402
+from game_tracker import receive  # noqa: E402
+from game_tracker import server  # noqa: E402
+from game_tracker.server import TrackerServer  # noqa: E402
+from game_tracker.review import Refused, split_name  # noqa: E402
+from game_tracker.store import Store  # noqa: E402
 import sync  # noqa: E402
 import tracker  # noqa: E402
 

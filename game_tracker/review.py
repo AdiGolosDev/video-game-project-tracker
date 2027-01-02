@@ -11,9 +11,9 @@ import time
 from collections import Counter
 from urllib.parse import quote, urlencode
 
-import history
-import library
-from library import DRAFT, IN_GAME, IN_USE, POTENTIAL, RATINGS
+from game_tracker import history
+from game_tracker import library
+from game_tracker.library import DRAFT, IN_GAME, IN_USE, POTENTIAL, RATINGS
 
 UNDO_SECONDS = 600
 TOGETHER_SECONDS = 3600  # Agents often export one round over half an hour

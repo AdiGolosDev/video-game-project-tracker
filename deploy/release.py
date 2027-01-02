@@ -17,7 +17,7 @@ from pathlib import Path
 CODE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CODE))
 
-import connection  # noqa: E402
+from game_tracker import connection  # noqa: E402
 import sync  # noqa: E402
 
 APP = Path("~/.local/share/game-tracker/app").expanduser()

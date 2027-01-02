@@ -14,9 +14,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import demo  # noqa: E402
-import library  # noqa: E402
+from game_tracker import library  # noqa: E402
 import tracker  # noqa: E402
-from store import Store  # noqa: E402
+from game_tracker.store import Store  # noqa: E402
 
 
 class DemoTest(unittest.TestCase):

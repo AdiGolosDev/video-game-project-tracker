@@ -7,7 +7,7 @@ import os
 import sys
 import wave
 
-import library
+from game_tracker import library
 import sync
 
 RATE = 22050

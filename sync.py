@@ -32,11 +32,11 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-import connection
-import library
-from connection import Unreachable
-from library import DRAFT, POTENTIAL
-from receive import CHUNK, DONE
+from game_tracker import connection
+from game_tracker import library
+from game_tracker.connection import Unreachable
+from game_tracker.library import DRAFT, POTENTIAL
+from game_tracker.receive import CHUNK, DONE
 
 SETTINGS = Path("~/.config/game-tracker/sync.toml")
 DEFAULTS = {

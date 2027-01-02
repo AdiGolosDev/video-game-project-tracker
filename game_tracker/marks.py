@@ -22,10 +22,10 @@ import struct
 import time
 import zlib
 
-import hearing
-import library
-from closing import Closing
-from review import Refused
+from game_tracker import hearing
+from game_tracker import library
+from game_tracker.closing import Closing
+from game_tracker.review import Refused
 
 MOST_MARKS = 30  # On one version of a picture
 MOST_DRAFTS = 200

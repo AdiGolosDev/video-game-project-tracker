@@ -9,8 +9,8 @@ import json
 import re
 import time
 
-from library import IN_GAME, IN_USE, POTENTIAL
-from review import Refused
+from game_tracker.library import IN_GAME, IN_USE, POTENTIAL
+from game_tracker.review import Refused
 
 TABLES = """
 CREATE TABLE IF NOT EXISTS links (

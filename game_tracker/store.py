@@ -11,14 +11,14 @@ import sqlite3
 import threading
 import time
 
-import agents
-import closing
-import library
-import marks
-import notes
-import review
-import timeline
-from review import Refused
+from game_tracker import agents
+from game_tracker import closing
+from game_tracker import library
+from game_tracker import marks
+from game_tracker import notes
+from game_tracker import review
+from game_tracker import timeline
+from game_tracker.review import Refused
 
 SESSION_DAYS = 90
 KEPT_BACKUPS = 30

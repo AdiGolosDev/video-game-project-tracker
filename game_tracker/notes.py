@@ -9,7 +9,7 @@ import re
 import secrets
 import time
 
-from review import Refused
+from game_tracker.review import Refused
 
 # The first state is the one a new entry gets
 STATES = {

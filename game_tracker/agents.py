@@ -16,11 +16,11 @@ import unicodedata
 from collections import Counter
 from datetime import datetime
 
-import library
-import review
-from marks import TIMED
-from notes import LONGEST_NEED, PRIORITIES, USER
-from review import Refused
+from game_tracker import library
+from game_tracker import review
+from game_tracker.marks import TIMED
+from game_tracker.notes import LONGEST_NEED, PRIORITIES, USER
+from game_tracker.review import Refused
 
 LIMIT = 6000  # Characters of a brief, about 1,500 tokens
 FIRST_DAYS = 3  # How far back a brief looks without an earlier note

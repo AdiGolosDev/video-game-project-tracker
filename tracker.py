@@ -26,14 +26,14 @@ import tomllib
 from datetime import datetime
 from pathlib import Path
 
-import agents
-import history
-import receive
-from marks import PICTURE_NAME
-from server import TrackerServer
-from notes import PHOTO_NAME
-from review import Refused
-from store import Store
+from game_tracker import agents
+from game_tracker import history
+from game_tracker import receive
+from game_tracker.marks import PICTURE_NAME
+from game_tracker.server import TrackerServer
+from game_tracker.notes import PHOTO_NAME
+from game_tracker.review import Refused
+from game_tracker.store import Store
 
 SETTINGS = Path("~/.config/game-tracker/settings.toml")
 DEFAULTS = {"project": "My game", "data": "~/game-tracker-data", "listen": "0.0.0.0", "port": 8765, "low_space_gb": 20,
