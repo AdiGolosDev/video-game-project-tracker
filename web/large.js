@@ -315,6 +315,7 @@ export function makeLarge({ marks, pieces, closed }) {
 
   return {
     isOpen: () => large.open,
+    close: () => large.close(),
     open(wish, mark = false) {
       key = wish;
       large.showModal();
