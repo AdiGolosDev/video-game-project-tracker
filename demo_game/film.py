@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the short film with two versions of a landing sound. Needs ffmpeg, so its result lies in files/ already.
+"""Makes the short films with a landing slime, one folder per round. Needs ffmpeg, so the results lie in files/ already.
 
     python3 demo_game/film.py
 """
@@ -14,12 +14,16 @@ import wave
 from pathlib import Path
 
 FILES = Path(__file__).resolve().parent / "files"
-SLIME = FILES / "art/draft/creatures/slime_v1.png"
-TARGET = FILES / "music/sfx/review/slime_landing_v1"
 SIZE, WIDTH, HEIGHT, GROUND = 48, 384, 216, 178  # Size: of the sprite. Ground: where it lands
 FPS, SECONDS, RATE = 30, 2.4, 44100
 LANDS = (0.7, 1.4)  # Two landings, the second one softer
-ABOUT = {"A": "Wet: a slap, then it sucks itself together", "B": "Bouncy: a short spring, hardly any water"}
+# loud: of the two landings
+ROUNDS = {
+    "slime_landing_v1": {"slime": "slime_v1", "loud": (0.8, 0.5), "versions": {
+        "A": "Wet: a slap, then it sucks itself together", "B": "Bouncy: a short spring, hardly any water"}},
+    "slime_landing_v2": {"slime": "slime_v2", "loud": (0.34, 0.15), "versions": {
+        "A": "Wet, but softer: a small plop from a few metres, the second one is softer still"}},
+}
 
 
 def height(at):
@@ -53,14 +57,20 @@ def frame(slime, at):
     return b"".join(rows)
 
 
-def sound(version):
+def sound(version, loud_ones, soft):
     chance, mixed = random.Random(7), [0.0] * round(SECONDS * RATE)
-    for land, loud in zip(LANDS, (0.8, 0.5)):
+    for land, loud in zip(LANDS, loud_ones):
         low = 0.0
         for place in range(round(0.5 * RATE)):
             at = place / RATE
             thud = math.sin(2 * math.pi * (70 * at + 3 * (1 - math.exp(-30 * at)))) * math.exp(-14 * at)
-            if version == "A":
+            if soft:
+                # No deep blow: a small low "plop", a short wet slap, and the sucking sound stays
+                plop = math.sin(2 * math.pi * (150 * at + 2.2 * (1 - math.exp(-28 * at)))) * math.exp(-26 * at)
+                low += (0.07 + 0.12 * math.exp(-30 * at)) * (chance.uniform(-1, 1) - low)
+                back = math.sin(2 * math.pi * (190 * at + 520 * at * at)) * math.exp(-((at - 0.17) / 0.05) ** 2)
+                value = 0.45 * plop + 1.5 * low * math.exp(-13 * at) + 0.3 * back
+            elif version == "A":
                 low += (0.09 + 0.25 * math.exp(-25 * at)) * (chance.uniform(-1, 1) - low)
                 back = math.sin(2 * math.pi * (160 * at + 500 * at * at)) * math.exp(-((at - 0.2) / 0.06) ** 2)
                 value = 0.5 * thud + 1.5 * low * math.exp(-9 * at) + 0.35 * back
@@ -71,21 +81,28 @@ def sound(version):
     return array.array("h", (round(30000 * max(-1, min(1, value))) for value in mixed))
 
 
-def main():
-    slime = subprocess.run(["ffmpeg", "-v", "error", "-i", SLIME, "-f", "rawvideo", "-pix_fmt", "rgba", "-"], capture_output=True, check=True).stdout
+def make(name, made):
+    slime = subprocess.run(["ffmpeg", "-v", "error", "-i", FILES / f"art/draft/creatures/{made['slime']}.png", "-f", "rawvideo", "-pix_fmt", "rgba", "-"],
+                           capture_output=True, check=True).stdout
     pictures = b"".join(frame(slime, number / FPS) for number in range(round(SECONDS * FPS)))
-    TARGET.mkdir(parents=True, exist_ok=True)
-    (TARGET / "about.json").write_text(json.dumps(ABOUT, indent=2) + "\n")
+    target = FILES / "music/sfx/review" / name
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "about.json").write_text(json.dumps(made["versions"], indent=2) + "\n")
     with tempfile.TemporaryDirectory() as folder:
-        for version in ABOUT:
+        for version in made["versions"]:
             with wave.open(f"{folder}/sound.wav", "wb") as file:
                 file.setnchannels(1)
                 file.setsampwidth(2)
                 file.setframerate(RATE)
-                file.writeframes(sound(version).tobytes())
+                file.writeframes(sound(version, made["loud"], name != "slime_landing_v1").tobytes())
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS), "-i", "-",
                             "-i", f"{folder}/sound.wav", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-c:a", "aac", "-b:a", "128k",
-                            "-movflags", "+faststart", "-fflags", "+bitexact", TARGET / f"{version}.mp4"], input=pictures, check=True)
+                            "-movflags", "+faststart", "-fflags", "+bitexact", target / f"{version}.mp4"], input=pictures, check=True)
+
+
+def main():
+    for name, made in ROUNDS.items():
+        make(name, made)
 
 
 if __name__ == "__main__":
