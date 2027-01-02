@@ -959,7 +959,9 @@ class AgentTest(TrackerTest):
                          ("agent art", self.topic("art", "Slime")["id"], "proposed", "agent"))
         self.tracker("start", task, "--role", "planner")
         self.assertIn("nothing-to-judge", self.tracker("done", task, "--role", "art", works=False))
-        self.tracker("hand", task, "Look at his nose", "--role", "planner")
+        self.assertNotIn("characters", self.tracker("hand", task, "Look at his nose", "--role", "planner"))
+        long = self.number(self.tracker("add", "task", "Long", "--role", "art"))
+        self.assertIn("one short sentence", self.tracker("hand", long, "Look at it " * 10, "--role", "art"))  # Only a hint
         self.assertRegex(self.brief()[0], f'AGENT ART #{task} "Draw a troll", he should: "Look at his nose"')
         mine = self.number(self.tracker("add", "task", "Clean up", "--role", "planner"))
         self.tracker("done", mine, "--nothing-to-judge", "--role", "planner")
