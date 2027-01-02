@@ -270,6 +270,19 @@ dialog .problem { margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; b
 .seen [aria-pressed=false] img { max-height: 120px; }
 .seen a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); font-size: 13px; }
 .place { display: contents; }
+.checks { display: grid; gap: 24px; }
+.check { display: grid; gap: 8px; }
+.check + .check { padding-top: 20px; border-top: 1px solid var(--line); }
+.check-head { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; }
+.check p { margin: 0; white-space: pre-wrap; }
+.check-line { font-size: 13px; overflow-wrap: anywhere; }
+.by-agent { padding: 6px 10px; border-left: 3px solid var(--accent); background: var(--page); font-size: 15px; }
+.compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; align-items: start; }
+.compare figure { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; }
+.compare img, .compare canvas { display: block; max-width: 100%; max-height: 60vh; border-radius: 6px; background: var(--checks); }
+.compare .sideways :is(img, canvas) { max-width: none; }
+.enlarge { padding: 0; border: 0; background: none; cursor: zoom-in; text-align: left; }
+#sheet:has(.checks) { width: min(1000px, calc(100vw - 24px)); }
 .mark-list { display: grid; gap: 10px; margin: 8px 0; }
 .mark-list > div { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 6px 10px; }
 .mark-list img { grid-column: 1 / -1; display: block; max-width: 100%; border-radius: 6px; }
@@ -317,7 +330,7 @@ dialog .problem { margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; b
   #bar label:last-of-type { order: 2; }
   #bar-volume { width: 80px; }
 
-  #sheet, .editor { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; }
+  #sheet, #sheet:has(.checks), .editor { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; }
   .editor { padding-bottom: env(safe-area-inset-bottom); }
   .editor .head { flex-wrap: wrap; }
   #large { height: 100dvh; }

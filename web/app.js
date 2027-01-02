@@ -8,6 +8,7 @@ import {
   VERDICTS, wideZoom,
 } from "/dialogs.js";
 import { makeFilm } from "/film.js";
+import { countMarks, showCheck } from "/check.js";
 import { makeLarge } from "/large.js";
 import { makeMarks } from "/marks.js";
 import { makeNotes } from "/notes.js";
@@ -37,6 +38,7 @@ const working = topic => topic.rounds.find(round => round.state === "open" && ro
 // Reworked things come back to "To review", so nothing waits unseen in another tab.
 const TABS = {
   "To review": topic => topic.rounds.find(round => round.status === "review"),
+  "Open marks": topic => marksOf(topic).length ? topic.rounds[0] : undefined,
   "Keep working": topic => {
     const round = working(topic);
     const wanted = round && (round.status === "keep-working"
@@ -52,6 +54,8 @@ const TABS = {
   },
   "All": topic => topic.rounds[0],
 };
+let openMarks = []; // Of every topic, whatever its verdict is
+const marksOf = topic => openMarks.filter(mark => mark.topic === topic.id);
 const SECTIONS = {
   art: { label: "Art", topics: [], tab: "To review" },
   music: { label: "Music", topics: [], tab: "To review" },
@@ -137,6 +141,7 @@ function load() {
       }
       serverDrafts = all.drafts;
       marks.set(all.marks);
+      openMarks = all.open_marks;
       notes.set(all);
       home.set(all);
       drawStatus(all);
@@ -155,6 +160,7 @@ function load() {
     for (const entry of drafts.values()) if (entry.failed && rounds.has(entry.number)) sendDraft(entry);
     draw();
     large.draw();
+    if (check?.isOpen()) check.update(openMarks);
     sendWaiting();
   }).catch(console.error);
 }
@@ -327,7 +333,7 @@ function showUndo(text, id, url = "/api/undo") {
 
 const notes = makeNotes({ get, post, upload, load, sendWaiting, showError, showUndo, showMessage, topicName, showTopic, showReview });
 
-const home = makeHome({ get, notes, showError, showMessage, showReview, openPage });
+const home = makeHome({ get, notes, showError, showMessage, showReview, showMarks, openPage });
 
 const inReview = part => part.topics.filter(TABS["To review"]).length;
 const toReview = () => Object.values(SECTIONS).reduce((sum, part) => sum + inReview(part), 0);
@@ -384,6 +390,14 @@ function showReview() {
   const name = Object.keys(SECTIONS).find(other => inReview(SECTIONS[other])) ?? section;
   SECTIONS[name].tab = "To review";
   openPage(name);
+  drawTabs();
+  startAfresh();
+}
+
+function showMarks() {
+  SECTIONS.art.tab = "Open marks";
+  $("#search").value = "";
+  openPage("art");
   drawTabs();
   startAfresh();
 }
@@ -451,7 +465,7 @@ const sectionButtons = Object.entries(SECTIONS).map(([name, part]) => [name, pre
 let tabButtons = [];
 function drawTabs() {
   $("#tabs").replaceChildren();
-  tabButtons = Object.keys(TABS).map(name => [name, pressable($("#tabs"), name, () => openTab(name))]);
+  tabButtons = Object.keys(TABS).filter(name => name !== "Open marks" || section === "art").map(name => [name, pressable($("#tabs"), name, () => openTab(name))]);
 }
 
 function matches(topic, words) {
@@ -660,6 +674,8 @@ function onSwipe(stage, callback) {
   stage.addEventListener("touchcancel", () => { from = null; });
 }
 
+let check = null; // The dialog that compares marks
+
 // Returns the card of one topic. update(topic, round) shows its newest state.
 function makeCard(area) {
   const card = $("#card").content.cloneNode(true).firstElementChild;
@@ -709,15 +725,21 @@ function makeCard(area) {
     row.hidden = !item.preview;
     const mine = unsentMarks();
     const older = mine.filter(mark => !round.pieces.some(piece => piece.name === mark.name && piece.token === mark.version)).length;
-    const sent = marks.of(item).filter(mark => mark.sent).length;
+    const open = marksOf(topic);
     const plural = number => number === 1 ? "1 mark" : `${number} marks`;
     row.querySelector(".info").textContent = [
       mine.length && `${plural(mine.length)} not sent yet${older ? ` (${older} on an earlier version)` : ""}`,
-      sent && `${plural(sent)} sent about this picture`,
     ].filter(Boolean).join(" · ");
+    const button = row.querySelector(".check-marks");
+    button.hidden = !open.length;
+    button.textContent = countMarks(open);
+    button.classList.toggle("primary", open.some(mark => mark.answer));
     drawSaved();
   }
-  find(".marks button").onclick = () => large.open(item.key, true);
+  find(".marks .mark-spot").onclick = () => large.open(item.key, true);
+  find(".check-marks").onclick = () => {
+    check = showCheck(topic, openMarks, { post, load, openLarge: (key, frame) => large.open(key, false, frame) });
+  };
 
   box.oninput = () => {
     const entry = drafts.get(boxKey) ?? { ...target, base: before };

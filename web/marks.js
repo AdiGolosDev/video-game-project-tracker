@@ -101,16 +101,31 @@ function canvasOf(width, height) {
   return canvas;
 }
 
-// The spot twice, clean and with the line, because a line covers pixels
-function drawSpot(source, mark) {
-  const { left, top, right, bottom } = limits(mark.points);
+// Cuts out a spot with some room around it: where it is in the source, and how much it is enlarged
+function cutOf(source, { left, top, right, bottom }, times) {
   const margin = Math.max(LEAST_MARGIN, Math.max(right - left, bottom - top) * MARGIN);
   const x = Math.max(0, Math.floor(left - margin));
   const y = Math.max(0, Math.floor(top - margin));
   const width = Math.min(source.width, Math.ceil(right + margin)) - x;
   const height = Math.min(source.height, Math.ceil(bottom + margin)) - y;
   const room = SPOT_SIDE / Math.max(width, height);
-  const zoom = room > 1 ? Math.floor(room) : Math.min(1, (LONGEST_SIDE - 8) / 2 / width, LONGEST_SIDE / height);
+  const zoom = room > 1 ? Math.floor(room) : Math.min(1, (LONGEST_SIDE - 8) / times / width, LONGEST_SIDE / height);
+  return { x, y, width, height, zoom };
+}
+
+// The same place in another version, clean. box: [left, top, right, bottom]
+export function spotOf(source, [left, top, right, bottom]) {
+  const { x, y, width, height, zoom } = cutOf(source, { left, top, right, bottom }, 1);
+  const canvas = canvasOf(width * zoom, height * zoom);
+  const context = canvas.getContext("2d");
+  context.imageSmoothingEnabled = zoom < 1;
+  context.drawImage(source, x, y, width, height, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+// The spot twice, clean and with the line, because a line covers pixels
+function drawSpot(source, mark) {
+  const { x, y, width, height, zoom } = cutOf(source, limits(mark.points), 2);
   const canvas = canvasOf(width * zoom * 2 + 8, height * zoom);
   const context = canvas.getContext("2d");
   context.imageSmoothingEnabled = zoom < 1;

@@ -1,0 +1,223 @@
+// Comparing: each open mark of a topic with its old cut-out, beside the same place in the newest version.
+// He says "Fixed" or "Still wrong". Nothing is ever drawn on the new picture as if he had marked it there.
+import { byAgent, day, element, openSheet, sideways } from "/dialogs.js";
+import { openPicture, spotOf } from "/marks.js";
+
+const isStrip = ({ width, height }) => width > 3 * height;
+const plural = (number, word) => `${number} ${word}${number === 1 ? "" : "s"}`;
+
+// What the "now" side shows, in words. cut: the same place could be cut out
+function explain(mark, cut) {
+  const { answer } = mark;
+  if (!answer) return "";
+  if (answer.missing) return `The agent says ${answer.missing} shows it. This file hasn't arrived yet.`;
+  if (!answer.item) return "There is no new picture. What the agent changed may only show in the game.";
+  if (cut) return "The same place now";
+  return "This is the whole new picture, because nobody can tell where your spot is in it.";
+}
+
+// The same place can only be shown in a picture of the same size, and of a moving one the frame must be known
+function frameFor({ frame, frames, width, height, answer }, picture) {
+  const { length } = picture.delays;
+  const fits = answer.same && picture.width === width && picture.height === height;
+  if (!fits) return null;
+  if (!length) return frames ? null : 0;
+  if (answer.frame) return answer.frame <= length ? answer.frame : null;
+  return length === frames ? frame : null;
+}
+
+// topic: its name and id. tools: { post, load, openLarge }. Returns { update(marks) }, called when there is new data.
+export function showCheck(topic, marks, { post, load, openLarge }) {
+  const body = openSheet(`Marks on ${topic.name}`);
+  const rows = new Map(); // mark id -> { element, text, field }
+  const opened = new Map(); // address -> the opened picture, as long as this dialog is open
+  const nothing = element("p", "Every mark is fixed.", "info");
+  const list = element("div", "", "checks");
+  // The page's own undo bar is behind this dialog
+  const done = element("div", "", "row");
+  done.setAttribute("role", "status");
+  done.hidden = true;
+  body.append(done, nothing, list);
+
+  function showDone(text, id) {
+    const undo = element("button", "Undo");
+    undo.type = "button";
+    undo.onclick = async () => {
+      undo.disabled = true;
+      try {
+        await post("/api/mark/undo", { number: id });
+        done.hidden = true;
+        await load();
+      } catch (problem) {
+        done.replaceChildren(element("span", `Not undone: ${problem.message}`));
+      }
+    };
+    done.replaceChildren(element("span", text), undo);
+    done.hidden = false;
+  }
+
+  const openOnce = address => {
+    if (!opened.has(address)) opened.set(address, openPicture(address));
+    return opened.get(address);
+  };
+
+  async function drawNow(mark, place, note) {
+    const { item, frame } = mark.answer ?? {};
+    if (!item?.preview) return;
+    const show = content => {
+      const button = element("button", "", "enlarge");
+      button.type = "button";
+      button.title = "Enlarge";
+      button.append(content);
+      place.replaceChildren(button);
+      return button;
+    };
+    const key = `art/${item.folder}/${item.name}`;
+    try {
+      const picture = await openOnce(item.preview);
+      const same = frameFor(mark, picture);
+      note.textContent = explain(mark, same !== null);
+      const canvas = element("canvas");
+      canvas.width = picture.width;
+      canvas.height = picture.height;
+      const shown = same ?? frame ?? 0;
+      picture.draw(canvas.getContext("2d"), Math.max(0, Math.min(shown, picture.delays.length || 1) - 1));
+      let content = same === null ? canvas : spotOf(canvas, mark.box);
+      // A whole one that moves plays, unless the agent named a frame
+      if (same === null && picture.delays.length && !frame) {
+        content = element("img");
+        content.src = item.preview;
+        content.alt = item.name;
+      }
+      const wide = same === null && isStrip(picture);
+      if (wide) content.style.height = `${Math.min(picture.height, 160)}px`;
+      const button = show(content);
+      if (wide) place.replaceChildren(sideways(button));
+      button.onclick = () => openLarge(key, shown);
+    } catch (problem) {
+      console.error(problem);
+      place.textContent = "This picture can't be opened";
+    }
+  }
+
+  function makeRow(mark) {
+    const row = element("section", "", "check");
+    const head = element("div", "", "check-head");
+    const words = element("div");
+    const where = [mark.name, mark.frames && `frame ${mark.frame} of ${mark.frames}`, `sent ${day(mark.said)}`].filter(Boolean).join(" · ");
+    words.append(element("p", mark.words || "(no words)"), element("div", where, "info"));
+    head.append(element("span", mark.number, "badge"), words);
+    row.append(head);
+    for (const { who, at, kind, words: said, name, frame } of mark.log) {
+      const about = name && kind === "fix" ? ` (${name}${frame ? `, frame ${frame}` : ""})` : "";
+      row.append(element("div", `${day(at)} · ${who === "user" ? `You: still wrong${said ? `. ${said}` : ""}` : byAgent(who, said)}${about}`, who === "user" ? "check-line" : "check-line by-agent"));
+    }
+
+    const both = element("div", "", "compare");
+    const old = element("figure");
+    old.append(element("figcaption", "What you marked", "info"));
+    if (mark.picture) {
+      const image = element("img");
+      image.src = mark.picture;
+      image.alt = "The spot, without and with your line";
+      old.append(image);
+    } else {
+      old.append(element("p", "There is no picture of it."));
+    }
+    both.append(old);
+    if (mark.answer) {
+      const now = element("figure");
+      const note = element("figcaption", explain(mark, false), "info");
+      const place = element("div", "", "now");
+      now.append(note, place);
+      if (mark.answer.item) {
+        note.textContent = "Loading…";
+        now.append(element("div", mark.answer.item.name, "info"));
+      }
+      both.append(now);
+      drawNow(mark, place, note);
+    } else {
+      row.append(element("div", "Nothing new yet. It stays open.", "info"));
+    }
+    row.append(both);
+
+    // ---------- His verdict ----------
+    const form = element("form", "", "answering");
+    const field = element("textarea");
+    const save = element("button", "Save: still wrong", "primary");
+    const problem = element("div", "", "updated");
+    const buttons = element("div", "", "row");
+    const fixed = element("button", mark.answer ? "Fixed" : "Close this mark");
+    const wrong = element("button", "Still wrong");
+    field.placeholder = "What is still wrong? You can leave this empty.";
+    field.setAttribute("aria-label", "What is still wrong?");
+    field.maxLength = 2000;
+    form.hidden = problem.hidden = true;
+    fixed.type = wrong.type = "button";
+    form.append(field, save);
+    buttons.append(fixed, ...(mark.answer ? [wrong] : []));
+    row.append(form, problem, buttons);
+
+    async function say(verdict) {
+      const all = [fixed, wrong, save];
+      for (const button of all) button.disabled = true;
+      problem.hidden = true;
+      try {
+        const item = mark.answer?.item;
+        const data = { mark: mark.id, verdict, words: field.value };
+        if (item) Object.assign(data, { name: item.name, version: item.token });
+        const { id } = await post("/api/mark/judge", data);
+        field.value = "";
+        form.hidden = true;
+        showDone(`Mark ${mark.number}: ${verdict === "fixed" ? "fixed" : "still wrong, it stays open"}.`, id);
+        await load();
+      } catch (error) {
+        problem.textContent = `Not saved: ${error.message}`;
+        problem.hidden = false;
+      } finally {
+        for (const button of all) button.disabled = false;
+      }
+    }
+    fixed.onclick = () => say("fixed");
+    wrong.onclick = () => {
+      form.hidden = !form.hidden;
+      if (!form.hidden) field.focus();
+    };
+    form.onsubmit = event => {
+      event.preventDefault();
+      say("wrong");
+    };
+    return { element: row, field };
+  }
+
+  function update(newMarks) {
+    const mine = newMarks.filter(mark => mark.topic === topic.id);
+    // What can be compared comes first
+    mine.sort((a, b) => Boolean(b.answer) - Boolean(a.answer) || b.said - a.said || a.number - b.number);
+    for (const [id, row] of rows) {
+      if (mine.some(mark => mark.id === id)) continue;
+      row.element.remove();
+      rows.delete(id);
+    }
+    mine.forEach((mark, index) => {
+      const text = JSON.stringify(mark);
+      let row = rows.get(mark.id);
+      // Never under his fingers: a row with typed words stays as it is
+      if (!row || row.text !== text && !row.field.value) {
+        const fresh = { ...makeRow(mark), text };
+        if (row) row.element.replaceWith(fresh.element);
+        rows.set(mark.id, row = fresh);
+      }
+      if (list.children[index] !== row.element) list.insertBefore(row.element, list.children[index] ?? null);
+    });
+    nothing.hidden = mine.length > 0;
+  }
+  update(marks);
+  return { update, isOpen: () => body.isConnected && body.closest("dialog").open };
+}
+
+// "2 open marks, 1 to check"
+export function countMarks(marks) {
+  const check = marks.filter(mark => mark.answer).length;
+  return `${plural(marks.length, "open mark")}${check ? `, ${check} to check` : ""}`;
+}

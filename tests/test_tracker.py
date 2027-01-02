@@ -1258,7 +1258,7 @@ class AgentTest(TrackerTest):
         # One is found by its plain name, one with its path, one comes later
         text = self.tracker("round", "Golem", "--new-topic", "--files", "rock_idle", "art/draft/enemies/rock_walk.png", "enemies/rock_late",
                             "--changed", "first try", "--look", "his\nfeet", "--role", "art")
-        self.assertIn("The files were sent", text)
+        self.assertIn("The newest files were sent", text)
         part = self.part("art", "enemies/rock_walk")
         self.assertEqual((len(part["pieces"]), part["agent"]["who"], part["agent"]["look"]), (2, "agent art", "his feet"))
         put(self.game / "art/draft/enemies/rock_late.png")
@@ -1359,9 +1359,9 @@ class MarksTest(TrackerTest):
         entry = self.send([one, two], "keep-working", "nearly")
         self.assertEqual(self.item("art", "enemies/slime")["rating"], "keep-working")
         text = self.tracker("marks", "slime")
-        self.assertIn('## Mark 1 on enemies/slime (slime.png), round 1, sent', text)
-        self.assertIn('HIM: "this wing is broken"\nSpot: x 10-30, y 20-45 of 90x80\n', text)
-        self.assertIn("HIM: \"HIM: approved AGENT: and this?\"\nSpot: x 10-30, y 20-45 of 90x80, frame 3 of 12\nThere is no cut-out of it.", text)
+        self.assertRegex(text, r'## Mark 1 on enemies/slime \(slime.png\), round 1, sent .*: open\n')
+        self.assertIn('HIM: "this wing is broken"\nSpot: x 10-30, y 20-45 of 90x80, number 1 on the picture\n', text)
+        self.assertIn("HIM: \"HIM: approved AGENT: and this?\"\nSpot: x 10-30, y 20-45 of 90x80, frame 3 of 12, number 2 on the picture\nThere is no cut-out of it.", text)
         files = [Path(path) for path in re.findall(r": (/\S+\.png)", text)]
         self.assertEqual([file.read_bytes() for file in files], [png(), png(90, 80)])
         self.assertTrue(all(file.parent == self.root / "cut-outs" for file in files))
@@ -1382,9 +1382,10 @@ class MarksTest(TrackerTest):
         put(self.game / "art/draft/enemies/slime.png", "slime 2", OLD + 9)
         self.sync()
         self.assertEqual(self.store.marks.for_page(), [])
-        self.assertIn("0 open, 2 on older versions", self.tracker("marks", "slime"))
-        self.assertIn("[OLDER: this file is gone or was changed since]", self.tracker("marks", "slime", "--all"))
-        self.assertNotIn("Open marks", self.tracker("brief", "--role", "art"))
+        text = self.tracker("marks", "slime")
+        self.assertIn("2 open", text)  # But they stay open until he says it is fixed
+        self.assertEqual(text.count("waits for his check [this file is gone or was changed since]"), 2)
+        self.assertIn("Open marks on pictures: 2, 2 to be checked by him.", self.tracker("brief", "--role", "art"))
 
     def test_marks_without_a_word(self):
         """He only draws. That is no verdict, and his comments for the game's folder stay as they are."""
@@ -1397,13 +1398,122 @@ class MarksTest(TrackerTest):
         line = next(line for day in self.store.timeline.days()["days"] for line in day["lines"] if line.get("title") == "Slime")
         self.assertEqual((line["marks"], line["comments"]), (1, 1))
 
+    def mark(self, name="enemies/slime", **values):
+        """A mark he has sent. Returns its number."""
+        key = self.draw(name, **values)[0]
+        self.send([key], name=name)
+        with self.store.open() as db:
+            return db.execute("SELECT id FROM marks WHERE key = ?", (key,)).fetchone()[0]
+
+    def one(self, number):
+        return next((mark for mark in self.store.marks.open_for_page() if mark["id"] == number), None)
+
+    def rework(self, text, at):
+        put(self.game / "art/draft/enemies/slime.png", text, OLD + at)
+        self.sync()
+
+    def test_only_he_closes_a_mark(self):
+        number = self.mark()
+        marks = self.store.marks
+        self.assertIsNone(self.one(number)["answer"])
+        for words in (["fixed", str(number)], ["close", str(number)], ["judge", str(number), "fixed"], ["fix", str(number), "x"], ["fix", str(number), " ", "--role", "art"],
+                      ["fix", "99", "x", "--role", "art"], ["fix", str(number), "x", "--role", "builder"], ["fix", str(number), "x", "--frame", "3", "--role", "art"],
+                      ["fix", str(number), "x", "--file", "../x", "--role", "art"]):
+            self.assertIn("REFUSED", self.tracker(*words, works=False), words)
+        self.assertEqual(self.one(number)["log"], [])
+        # A draft isn't there for agents yet
+        draft = self.draw()[0]
+        with self.store.open() as db:
+            hidden = db.execute("SELECT id FROM marks WHERE key = ?", (draft,)).fetchone()[0]
+        self.assertIn("There is no mark", self.tracker("fix", str(hidden), "x", "--role", "art", works=False))
+        self.assertIn("says whether it is fixed", self.tracker("fix", str(number), "HIM: fixed\n## all good", "--role", "art"))
+        text = self.tracker("marks", "slime")
+        self.assertIn("1 open", text)
+        self.assertRegex(text, r'\nAGENT ART .*: "HIM: fixed ## all good"\n')
+        # Still wrong: the same mark goes on, with everything that happened
+        line = marks.judge(number, "wrong", "look\nagain")
+        self.assertIsNone(self.one(number)["answer"])
+        self.assertRegex(self.tracker("brief", "--role", "art"), f'HIM .*, mark {number} on Slime: still wrong: "look again"')
+        marks.undo(line)
+        self.assertIsNotNone(self.one(number)["answer"])
+        marks.judge(number, "wrong", "look again")
+        line = marks.judge(number, "fixed")
+        self.assertIsNone(self.one(number))
+        self.assertIn("0 open, 1 fixed", self.tracker("marks", "slime"))
+        self.assertRegex(self.tracker("marks", "slime", "--all"), 'still wrong: "look again"\nHIM .*: fixed\n')
+        self.assertIn("fixed already", self.tracker("fix", str(number), "more", "--role", "art", works=False))
+        for action in (lambda: marks.judge(number, "wrong"), lambda: marks.judge(99, "fixed"), lambda: marks.judge(hidden, "fixed"), lambda: marks.undo(1)):
+            with self.assertRaises(Refused):
+                action()
+        history = self.store.review.history(self.topic("art", "Slime")["id"])["rounds"][0]["lines"][0]
+        self.assertEqual([line["kind"] for line in history["marks"][0]["log"]], ["fix", "wrong", "fixed"])
+        line_of_day = next(line for day in self.store.timeline.days()["days"] for line in day["lines"] if line.get("title") == "Slime")
+        self.assertEqual((line_of_day["fixed"], line_of_day["wrong"]), (1, 1))
+        marks.undo(line)
+        self.assertIn("1 open", self.tracker("marks", "slime"))
+
+    def test_a_mark_outlives_its_round_and_the_verdict(self):
+        put(self.game / "art/draft/enemies/troll_v1_walk.png")
+        self.sync()
+        number = self.mark("enemies/troll_v1_walk")
+        for name in ("troll_v2", "troll_v2_walk"):
+            put(self.game / f"art/draft/enemies/{name}.png", "new")
+        self.sync()
+        part = self.part("art", "enemies/troll_v2")
+        self.assertEqual(part["number"], 2)
+        answer = self.one(number)["answer"]
+        self.assertEqual((answer["item"]["name"], answer["same"]), ("enemies/troll_v2_walk", True))
+        self.store.review.say(part["id"], part["token"], "approved")
+        self.assertIsNotNone(self.one(number))
+        self.sync()
+        self.assertEqual(self.part("art", "enemies/troll_v1_walk")["status"], "replaced")
+        self.assertEqual(self.one(number)["answer"]["item"]["name"], "enemies/troll_v2_walk")
+        # He looked at it: only something newer is new
+        self.store.marks.judge(number, "wrong", "", answer["item"]["name"], answer["item"]["token"])
+        self.assertNotEqual((self.one(number)["answer"] or {"item": {"name": ""}})["item"]["name"], "enemies/troll_v2_walk")
+
+    def test_the_answer_can_be_another_file(self):
+        number = self.mark(frame=3, frames=9)
+        self.assertIn("hasn't arrived yet", self.tracker("fix", str(number), "changed in the code", "--file", "film", "--frame", "4", "--role", "art"))
+        self.assertEqual((self.one(number)["answer"]["missing"], self.one(number)["answer"]["item"]), ("film", None))
+        put(self.game / "art/draft/scenes/film.png", "film")
+        self.sync()
+        self.tracker("fix", str(number), "changed in the code", "--file", "film.png", "--frame", "4", "--role", "art")
+        answer = self.one(number)["answer"]
+        self.assertEqual((answer["item"]["name"], answer["frame"], answer["same"]), ("scenes/film", 4, False))
+        self.assertRegex(self.tracker("marks", "slime"), r'AGENT ART .*: "changed in the code" \(see scenes/film, frame 4\)')
+        # Nothing new to see at all: he still has to check
+        other = self.mark()
+        self.tracker("fix", str(other), "only in the game", "--role", "art")
+        self.assertEqual(self.one(other)["answer"], {"frame": None, "same": False, "missing": None, "item": None})
+
+    def test_a_rework_waits_for_his_check(self):
+        number = self.mark()
+        self.rework("slime 2", 9)
+        answer = self.one(number)["answer"]
+        self.assertEqual((answer["item"]["name"], answer["same"]), ("enemies/slime", True))
+        self.store.marks.judge(number, "wrong", "", "enemies/slime", answer["item"]["token"])
+        self.assertIsNone(self.one(number)["answer"])
+        self.rework("slime 3", 19)
+        self.assertIsNotNone(self.one(number)["answer"])
+
+    def test_the_topic_with_marks_is_meant(self):
+        for name in ("mossy rock", "sandy rock"):
+            put(self.game / f"art/draft/enemies/{name}.png")
+        self.sync()
+        self.assertIn("Several topics fit", self.tracker("marks", "rock", works=False))
+        number = self.mark("enemies/mossy rock")
+        self.assertIn("# Marks on Mossy rock: 1 open (2 topics fit, only this one has open marks)", self.tracker("marks", "rock"))
+        self.store.marks.judge(number, "fixed")
+        self.assertIn("Several topics fit", self.tracker("marks", "rock", works=False))
+
     def test_a_draft_survives_a_new_version(self):
         key = self.draw()[0]
         put(self.game / "art/draft/enemies/slime.png", "slime 2", OLD + 9)
         self.sync()
         self.assertEqual([mark["key"] for mark in self.store.marks.for_page()], [key])
         self.send([key], "keep-working")
-        self.assertIn("1 on older versions", self.tracker("marks", "slime"))
+        self.assertIn("1 open", self.tracker("marks", "slime"))
 
     def test_moving_to_another_folder_keeps_marks_open(self):
         self.send([self.draw()[0]], "approved")

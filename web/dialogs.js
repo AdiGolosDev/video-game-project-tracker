@@ -61,7 +61,7 @@ export function fillAgent(box, { who, changed, look }) {
 const sheet = $("#sheet");
 sheet.querySelector(".head button").onclick = () => sheet.close();
 
-function element(tag, text = "", kind = "") {
+export function element(tag, text = "", kind = "") {
   const made = document.createElement(tag);
   made.textContent = text;
   made.className = kind;
@@ -75,7 +75,7 @@ function showProblem(text) {
 }
 
 // Opens the dialog and returns its empty body. Every opening gets a new one, so a late answer can't fill the wrong dialog.
-function open(title) {
+export function openSheet(title) {
   sheet.querySelector("h2").textContent = title;
   showProblem("");
   const body = element("div", "", "body");
@@ -98,7 +98,7 @@ async function run(button, body, action) {
 }
 
 export async function showHistory(topic, get) {
-  const body = open(`History of ${topic.name}`);
+  const body = openSheet(`History of ${topic.name}`);
   body.textContent = "Loading…";
   try {
     const { area, rounds, kept_since: since } = await get(`/api/history?topic=${topic.id}`);
@@ -219,13 +219,17 @@ function historyLine(entry, body) {
   return line;
 }
 
-// What he marked: the number, his words and the cut-out
+// What he marked: the number, his words, the cut-out and what happened to it
 function markList(marks) {
   const list = element("div", "", "mark-list");
-  for (const { number, name, frame, frames, words, picture } of marks) {
+  for (const { number, name, frame, frames, words, picture, log } of marks) {
     const row = element("div");
     const text = element("div");
     text.append(element("p", words || "(no words)"), element("div", [name, frames && `frame ${frame} of ${frames}`].filter(Boolean).join(" · "), "info"));
+    for (const { at, who, kind, words: said } of log) {
+      const verdict = { fixed: "You: fixed", wrong: "You: still wrong" }[kind];
+      text.append(element("div", `${day(at)} · ${verdict ? [verdict, said].filter(Boolean).join(". ") : byAgent(who, said)}`, "check-line"));
+    }
     row.append(element("span", number, "badge"), text);
     if (picture) {
       const image = element("img");
@@ -258,7 +262,7 @@ export async function copyText(text, root) {
 
 // For a browser that didn't allow copying: the text to copy by hand, or with another tap
 export function showCopy(text, done) {
-  const body = open("Copy for agent");
+  const body = openSheet("Copy for agent");
   const field = element("textarea", "", "copy-text");
   const button = element("button", "Copy");
   field.value = text;
@@ -279,7 +283,7 @@ export function showCopy(text, done) {
 }
 
 export function showRename(topic, act) {
-  const body = open("Rename");
+  const body = openSheet("Rename");
   const form = element("form");
   const field = element("input");
   const button = element("button", "Rename");
@@ -297,7 +301,7 @@ export function showRename(topic, act) {
 }
 
 export function showBelongs(round, others, act) {
-  const body = open("Belongs to another topic");
+  const body = openSheet("Belongs to another topic");
   const search = element("input");
   const list = element("div", "", "choices");
   search.type = "search";
@@ -331,7 +335,7 @@ export function showBelongs(round, others, act) {
 }
 
 export function showSplit(round, act) {
-  const body = open("Take files out");
+  const body = openSheet("Take files out");
   const form = element("form");
   const list = element("div", "", "choices");
   const field = element("input");

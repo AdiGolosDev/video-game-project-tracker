@@ -73,13 +73,15 @@ function noteWords({ type, state, added }) {
     ?? (added ? "Milestone added" : state === "next" ? "Milestone next" : "Milestone back to planned");
 }
 
-function reviewWords({ title, verdicts, comments, marks, arrived, changed }) {
+function reviewWords({ title, verdicts, comments, marks, fixed, wrong, arrived, changed }) {
   const parts = verdicts.map(({ round, rating, version, others }) => {
     const more = [version, others && `${plural(others, "file")} judged differently`].filter(Boolean).join(", ");
     return `round ${round} ${VERDICTS[rating].toLowerCase()}${more ? ` (${more})` : ""}`;
   });
   if (comments) parts.push(plural(comments, "comment"));
   if (marks) parts.push(plural(marks, "mark"));
+  if (fixed) parts.push(`${plural(fixed, "mark")} fixed`);
+  if (wrong) parts.push(`${plural(wrong, "mark")} still wrong`);
   if (arrived) parts.push(plural(arrived, "new file"));
   if (changed) parts.push(`${plural(changed, "file")} reworked`);
   return `${title}: ${parts.join(", ")}`;
@@ -146,7 +148,7 @@ function steady(root, draw) {
 }
 
 // tools: what app.js does for the pages. notes: what makeNotes returned.
-export function makeHome({ get, notes, showError, showMessage, showReview, openPage }) {
+export function makeHome({ get, notes, showError, showMessage, showReview, showMarks, openPage }) {
   let data = null; // /api/all
   let seen = null; // Its lists and notes as text, to know when the timeline can have changed
   let timeline = null; // { days, more }
@@ -247,6 +249,8 @@ export function makeHome({ get, notes, showError, showMessage, showReview, openP
       key: note.id, title: note.title, small: note.need,
       open: note.kind === "question" ? () => openPage("tasks") : () => notes.openNote(note.id),
     }));
+    const check = data.open_marks.filter(mark => mark.answer).length;
+    if (check) rows.unshift({ key: "marks", title: `${plural(check, "mark")} to check`, small: "Compare what you marked with the new version", open: showMarks });
     if (toReview) rows.unshift({ key: "review", title: toReviewText(toReview), open: () => showReview() });
     keyed(waiting.rows, rows, row => row.key, () => holder("button", "item held", "one-line", "info one-line"), (made, { title, small, open }) => {
       write(made.firstChild, title);

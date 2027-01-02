@@ -61,7 +61,7 @@ class Timeline:
                 return None, None
             line = lines.setdefault((place["topic"], day_of(at)), {
                 "kind": "review", "area": area, "topic": place["topic"], "title": place["title"], "at": at,
-                "verdicts": {}, "comments": 0, "marks": 0, "arrived": 0, "changed": 0})
+                "verdicts": {}, "comments": 0, "marks": 0, "fixed": 0, "wrong": 0, "arrived": 0, "changed": 0})
             line["at"] = max(line["at"], at)
             return line, place["number"]
 
@@ -78,6 +78,10 @@ class Timeline:
                 if entry["comment"] and line not in touched:
                     line["comments"] += 1
                     touched.append(line)
+        for row in db.execute("SELECT mark_log.at, mark_log.kind, marks.name FROM mark_log JOIN marks ON marks.id = mark_log.mark WHERE who = 'user' AND NOT undone"):
+            line, _ = line_for("art", row["name"], row["at"])
+            if line:
+                line[row["kind"]] += 1
         for event in db.execute("SELECT * FROM events WHERE kind IN ('arrived', 'changed')"):
             line, _ = line_for(event["area"], event["name"], event["at"])
             if line:

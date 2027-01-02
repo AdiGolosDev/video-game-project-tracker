@@ -1,7 +1,8 @@
 """Marks: spots he draws on a picture, each with his own words.
 
 A mark belongs to a file name and to exactly the version he saw (`version` is the fingerprint the page shows), never to
-a newer one. Until he sends it with a verdict or a comment it is a draft, like typed text.
+a newer one. Until he sends it with a verdict or a comment it is a draft, like typed text. Then it is open until he
+says that it is fixed, whatever happens to the file, its round or the verdict. Agents only say what they did about it.
 His browser also makes the pictures for the agents: it shows what he saw, and the server needs no image library.
 """
 
@@ -21,6 +22,7 @@ MOST_POINTS = 400
 LONGEST_WORDS = 2000
 LARGEST_PICTURE = 3_000_000  # Bytes
 LARGEST_SIDE = 4096
+VERDICTS = ("fixed", "wrong")
 PICTURE_NAME = re.compile(r"[0-9a-f]{32}\.png")
 KEY = re.compile(r"[0-9a-f]{32}")
 VERSION = re.compile(r"[0-9a-f]{20}")
@@ -34,6 +36,12 @@ CREATE TABLE IF NOT EXISTS marks (
     entry INTEGER, -- What he sent it with. Empty: a draft
     spot TEXT, -- The cut-out
     UNIQUE (name, version, number)
+);
+-- What happened to a mark after he sent it: an agent did something (fix), or he says it is fixed or still wrong
+CREATE TABLE IF NOT EXISTS mark_log (
+    id INTEGER PRIMARY KEY, mark INTEGER NOT NULL, at REAL NOT NULL, who TEXT NOT NULL, kind TEXT NOT NULL, words TEXT NOT NULL,
+    name TEXT, version TEXT, frame INTEGER, -- The file it is about: named by the agent, or looked at by him
+    undone INTEGER NOT NULL DEFAULT 0
 );
 -- The whole picture with all marks of this frame
 CREATE TABLE IF NOT EXISTS mark_pictures (
@@ -69,6 +77,12 @@ def clean_png(data):
     raise Refused("This picture is damaged.")
 
 
+def without_round(name):
+    """enemies/dragon_v7_idle and enemies/dragon_v8_idle are the same picture in two rounds."""
+    folder, slash, base = name.rpartition("/")
+    return folder + slash + re.sub(r"_v\d+(?=_|$)", "", base)
+
+
 def whole_number(value, least, most):
     if type(value) is not int or not least <= value <= most:
         raise Refused("This mark can't be read.")
@@ -85,7 +99,8 @@ class Marks:
         """All drafts, and what he sent about the versions that are shown now."""
         shown = {(item["name"], item["token"]) for topic in self.store.review.lists()["art"] for part in topic["rounds"] for item in part["pieces"]}
         with self.store.open() as db:
-            return [self.visible(row) for row in db.execute("SELECT * FROM marks ORDER BY number")
+            closed = {mark for mark, log in self.logs(db).items() if self.is_closed(log)}
+            return [self.visible(row) | {"closed": row["id"] in closed} for row in db.execute("SELECT * FROM marks ORDER BY number")
                     if row["entry"] is None or (row["name"], row["version"]) in shown]
 
     @staticmethod
@@ -197,27 +212,129 @@ class Marks:
 
     def about(self, db, entry):
         """What he marked with one entry, for the history."""
-        return [{key: row[key] for key in ("number", "name", "frame", "frames", "words")} | {"picture": row["spot"] and f"/mark/{row['spot']}.png"}
+        logs = self.logs(db)
+        return [{key: row[key] for key in ("number", "name", "frame", "frames", "words")}
+                | {"picture": row["spot"] and f"/mark/{row['spot']}.png", "log": logs.get(row["id"], [])}
                 for row in db.execute("SELECT * FROM marks WHERE entry = ? ORDER BY name, number", (entry,))]
 
-    # ---------- For the agents ----------
+    # ---------- Is it fixed? ----------
 
-    def sent(self, names):
-        """[{..., picture, whole, open}] of these files, newest version first. open: the file is still as he saw it, and its round is in the running."""
-        current = {}
-        for topic in self.store.review.lists()["art"]:
-            for part in topic["rounds"]:
-                for item in part["pieces"]:
-                    if part["state"] == "open":
-                        current.setdefault(item["name"], set()).add(item["token"])
+    @staticmethod
+    def logs(db):
+        """{mark: [what happened, oldest first]}"""
+        logs = {}
+        for row in db.execute("SELECT * FROM mark_log WHERE NOT undone ORDER BY id"):
+            logs.setdefault(row["mark"], []).append({key: row[key] for key in ("id", "at", "who", "kind", "words", "name", "version", "frame")})
+        return logs
+
+    @staticmethod
+    def is_closed(log):
+        return any(line["kind"] == "fixed" for line in log)
+
+    def get(self, db, number):
+        row = db.execute("SELECT * FROM marks WHERE id = ? AND entry IS NOT NULL", (number,)).fetchone()
+        if row is None:
+            raise Refused(f"There is no mark {number}.")
+        if self.is_closed(self.logs(db).get(row["id"], [])):
+            raise Refused(f"The user says mark {number} is fixed already.")
+        return row
+
+    def judge(self, mark, verdict, words="", name=None, version=None, frame=None):
+        """He says "fixed" or "still wrong", and which file he looked at. Returns the id of the line, for undo."""
+        if verdict not in VERDICTS or not isinstance(words, str) or len(words) > LONGEST_WORDS:
+            raise Refused("This can't be saved.")
+        if not (name is None or isinstance(name, str)) or not (version is None or isinstance(version, str) and VERSION.fullmatch(version)):
+            raise Refused("This can't be saved.")
+        if frame is not None:
+            whole_number(frame, 0, 100_000)
+        with self.store.change(revision=False) as db:
+            self.get(db, whole_number(mark, 1, 2**53))
+            return db.execute("INSERT INTO mark_log (mark, at, who, kind, words, name, version, frame) VALUES (?, ?, 'user', ?, ?, ?, ?, ?)",
+                              (mark, time.time(), verdict, words.strip(), name, version, frame)).lastrowid
+
+    def undo(self, number):
+        with self.store.change(revision=False) as db:
+            line = db.execute("SELECT * FROM mark_log WHERE id = ? AND who = 'user' AND NOT undone", (number,)).fetchone()
+            if line is None or db.execute("SELECT 1 FROM mark_log WHERE mark = ? AND id > ? AND NOT undone", (line["mark"], number)).fetchone():
+                raise Refused("This can't be undone any more.")
+            db.execute("UPDATE mark_log SET undone = 1 WHERE id = ?", (number,))
+
+    def fix(self, mark, who, words, name=None, frame=None):
+        """An agent says what it did, and which file and frame shows it. That closes nothing. Returns True if the file is there."""
+        with self.store.change(revision=False) as db:
+            self.get(db, mark)
+            db.execute("INSERT INTO mark_log (mark, at, who, kind, words, name, frame) VALUES (?, ?, ?, 'fix', ?, ?, ?)", (mark, time.time(), who, words, name, frame))
+        return name is None or any(item["name"] == name for _, _, item in self.items())
+
+    def items(self):
+        """Every picture that is there now: (topic, round, item)."""
+        return [(topic, part, item) for topic in self.store.review.lists()["art"] for part in topic["rounds"] for item in part["pieces"]]
+
+    def answer_of(self, mark, log, items, topics):
+        """What he can compare the mark with: {item, frame, same, missing}, or None if there is nothing new.
+        same: the same place can be shown. Otherwise only the whole picture is honest."""
+        judged = [line for line in log if line["kind"] == "wrong"]
+        since = judged[-1]["id"] if judged else 0
+        seen = {mark["version"], *(line["version"] for line in judged)}
+        said = next((line for line in reversed(log) if line["kind"] == "fix" and line["id"] > since), None)
+        found, frame = None, None
+        if said and said["name"]:
+            named = [item for _, _, item in items if item["name"] == said["name"]]
+            if not named:
+                return {"item": None, "frame": None, "same": False, "missing": said["name"]}
+            # The newest one, if the game has an older copy
+            found, frame = max(named, key=lambda item: item["changed"]), said["frame"]
+        else:
+            there = [item for _, _, item in items if item["name"] == mark["name"]]
+            if there and not any(item["token"] in seen for item in there):
+                found = max(there, key=lambda item: item["changed"])  # The same file, reworked
+            elif newer := next((part for topic, part, _ in items if topic["id"] == topics.get(mark["name"], {}).get("topic")
+                                and part["number"] > topics[mark["name"]]["number"]), None):
+                pieces = [item for item in newer["pieces"] if item["token"] not in seen]
+                found = next((item for item in pieces if without_round(item["name"]) == without_round(mark["name"])), None) \
+                    or next((item for item in pieces if item["name"] == newer["main"]), None)
+        if found is None:
+            return {"item": None, "frame": None, "same": False, "missing": None} if said else None
+        return {"item": found, "frame": frame, "same": without_round(found["name"]) == without_round(mark["name"]), "missing": None}
+
+    def overview(self, names=None):
+        """Everything he sent, newest first: the mark, its topic, its pictures, its log, and what it can be compared with."""
+        items = self.items()
         with self.store.open() as db:
+            topics = {row["name"]: dict(row) for row in db.execute(
+                "SELECT pieces.name, rounds.number, topics.id AS topic, topics.name AS title FROM pieces JOIN rounds ON rounds.id = pieces.round "
+                "JOIN topics ON topics.id = rounds.topic WHERE pieces.area = 'art'")}
             wholes = {(row["name"], row["version"], row["frame"]): row["picture"] for row in db.execute("SELECT * FROM mark_pictures")}
-            rounds = {row["name"]: row["number"] for row in db.execute(
-                "SELECT pieces.name, rounds.number FROM pieces JOIN rounds ON rounds.id = pieces.round WHERE pieces.area = 'art'")}
-            return [{**dict(row), "points": json.loads(row["points"]), "whole": wholes.get((row["name"], row["version"], row["frame"])),
-                     "round": rounds.get(row["name"]), "open": row["version"] in current.get(row["name"], ())}
-                    for row in db.execute("SELECT marks.*, entries.at AS said FROM marks JOIN entries ON entries.id = marks.entry ORDER BY marks.entry DESC, marks.name, marks.number")
-                    if names is None or row["name"] in names]
+            logs = self.logs(db)
+            rows = db.execute("SELECT marks.*, entries.at AS said FROM marks JOIN entries ON entries.id = marks.entry ORDER BY marks.entry DESC, marks.name, marks.number").fetchall()
+        result = []
+        for row in rows:
+            if names is not None and row["name"] not in names:
+                continue
+            place, log = topics.get(row["name"], {"topic": None, "title": row["name"], "number": 0}), logs.get(row["id"], [])
+            closed = self.is_closed(log)
+            result.append({**dict(row), "points": json.loads(row["points"]), "whole": wholes.get((row["name"], row["version"], row["frame"])),
+                           "round": place["number"], "topic": place["topic"], "title": place["title"], "log": log, "open": not closed,
+                           "current": any(item["name"] == row["name"] and item["token"] == row["version"] for _, _, item in items),
+                           "answer": None if closed else self.answer_of(row, log, items, topics)})
+        return result
+
+    def open_for_page(self):
+        """The open marks with what the page needs to compare them."""
+        shown = []
+        for mark in self.overview():
+            if not mark["open"]:
+                continue
+            answer = mark["answer"]
+            item = answer and answer["item"]
+            sides = [[point[side] for point in mark["points"]] for side in (0, 1)]
+            shown.append({**{key: mark[key] for key in ("id", "number", "name", "topic", "round", "frame", "frames", "width", "height", "words", "said", "log", "current")},
+                          "box": [min(sides[0]), min(sides[1]), max(sides[0]), max(sides[1])], "picture": mark["spot"] and f"/mark/{mark['spot']}.png",
+                          "answer": answer and {"frame": answer["frame"], "same": answer["same"], "missing": answer["missing"],
+                                                "item": item and {key: item[key] for key in ("name", "folder", "token", "preview")}}})
+        return shown
+
+    # ---------- For the agents ----------
 
     def sent_pictures(self):
         """The names of the pictures of all marks he sent."""

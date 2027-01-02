@@ -34,10 +34,12 @@ OPEN_PAGE = {
 PAGE = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/errors.js": ("errors.js", "text/javascript"),
     "/zoom.js": ("zoom.js", "text/javascript"),
     "/gif.js": ("gif.js", "text/javascript"),
     "/marks.js": ("marks.js", "text/javascript"),
     "/large.js": ("large.js", "text/javascript"),
+    "/check.js": ("check.js", "text/javascript"),
     "/player.js": ("player.js", "text/javascript"),
     "/film.js": ("film.js", "text/javascript"),
     "/dialogs.js": ("dialogs.js", "text/javascript"),
@@ -60,6 +62,8 @@ ACTIONS = {
 MARK_ACTIONS = {
     "/api/mark": ("save", ("key", "name", "version", "file", "width", "height", "frame", "frames", "points", "words", "number"), ()),
     "/api/mark/remove": ("remove", ("key",), ()),
+    "/api/mark/judge": ("judge", ("mark", "verdict"), ("words", "name", "version", "frame")),
+    "/api/mark/undo": ("undo", ("number",), ()),
     "/api/mark/pictures": ("add_pictures", ("key",), ("spot", "whole")),
 }
 NOTE_ACTIONS = {
@@ -187,7 +191,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/all":
             store = self.server.store
             body = {"project": self.server.settings["project"], "lists": store.review.lists(), "drafts": store.review.drafts(),
-                    "marks": store.marks.for_page(), "notes": store.notes.all(), "areas": self.server.settings["areas"],
+                    "marks": store.marks.for_page(), "open_marks": store.marks.open_for_page(), "notes": store.notes.all(), "areas": self.server.settings["areas"],
                     "sessions": store.timeline.newest_session(),
                     "low_space": self.server.low_space(), **store.status()}
             self.reply_cached(encode(body), "application/json")

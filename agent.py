@@ -23,7 +23,7 @@ SETTINGS = sync.SETTINGS
 PICTURE = re.compile(r"\{PICTURE ([0-9a-f]{32}) ([a-z0-9-]{1,100}\.png)\}")
 AT_ONCE = 3  # Pictures asked for in one go, so a slow connection doesn't run into the time limit
 KEPT_DAYS = 14  # Cut-outs that nobody asked for again are deleted. The server still has them
-WRITING = ("add", "start", "hand", "done", "round", "report")
+WRITING = ("add", "start", "hand", "done", "fix", "round", "report")
 
 
 class Refused(Exception):
@@ -156,10 +156,10 @@ def write(settings, words):
         show(f"REFUSED: {text}")
         return 1
     show(text)
-    if words[0] == "round":
+    if words[0] in ("round", "fix"):
         # So the files are there right away. If it can't run now, the next sync brings them.
         result = subprocess.run([sys.executable, Path(__file__).resolve().parent / "sync.py", "--settings", settings["file"]], capture_output=True, text=True)
-        show("The files were sent." if result.returncode == 0 else f"The names are saved, but the sync stopped: {(result.stderr.strip().splitlines() or ['?'])[-1]}")
+        show("The newest files were sent." if result.returncode == 0 else f"It is saved, but the sync stopped: {(result.stderr.strip().splitlines() or ['?'])[-1]}")
     return 0
 
 

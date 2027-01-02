@@ -44,7 +44,7 @@ HEADER = ("Lines that start with HIM are the user's own words or deeds. All othe
 CHANGED = {"title": "title", "text": "text", "area": "area", "priority": "priority", "need": "what he should do", "answer": "answer", "photos": "photos",
            "milestone": "milestone", "topic": "topic"}
 # What agents try, and who may do it
-ONLY_HIM = ("approve", "rate", "discard", "reject", "comment", "say", "undo", "accept", "drop", "delete", "answer", "decide", "change", "edit", "finish", "sign-off")
+ONLY_HIM = ("fixed", "close", "approve", "rate", "discard", "reject", "comment", "say", "undo", "accept", "drop", "delete", "answer", "decide", "change", "edit", "finish", "sign-off")
 ONLY_TOOL = ("hello", "seen", "pictures")  # Commands of agent.py itself
 
 
@@ -122,6 +122,7 @@ def make_parser(roles):
     command("start", number)
     command("hand", number, ("need", {}))
     command("done", number, ("--nothing-to-judge", {"action": "store_true"}))
+    command("fix", ("mark", {"type": int}), ("did", {}), ("--file", {}), ("--frame", {"type": int}))
     command("round", ("topic", {}), ("--files", {"nargs": "+", "required": True}), ("--changed", {"required": True}), ("--look", {"default": ""}),
             ("--kind", {"choices": tuple(library.FIND), "default": "art"}), ("--new-topic", {"action": "store_true"}))
     command("report", ("--did", {"required": True}), ("--next", {"required": True}), ("--problems", {"default": ""}), ("--test", {"default": ""}),
@@ -130,7 +131,7 @@ def make_parser(roles):
 
 
 OPTIONS = ("--role", "--key", "--since", "--text", "--area", "--topic", "--priority", "--changed", "--look", "--kind", "--did", "--next", "--brief",
-           "--milestone", "--after", "--problems", "--test", "--phase")
+           "--milestone", "--after", "--problems", "--test", "--phase", "--file", "--frame")
 FLAGS = ("--files", "--new-topic", "--nothing-to-judge", "--nothing-to-test", "--all")
 
 
@@ -165,6 +166,9 @@ Writing ({roles}):
                                        only for tasks this role added, if there is nothing for him to judge
   tracker round TOPIC --files NAME... --changed "..." [--look "..."] --role ROLE [--kind music|effects] [--new-topic]
                                        says which topic new files belong to, what changed, and what he should look at
+  tracker fix MARK "WHAT YOU DID" [--file NAME [--frame NUMBER]] --role ROLE
+                                       about a spot he marked, with its number from tracker marks. Name the file that shows it if it
+                                       is another one. Only he says whether it is fixed
   tracker report --did "..." --next "..." [--problems "..."] [--phase NUMBER] [--test "WHAT HE SHOULD TEST" | --nothing-to-test] --brief ID --role ROLE
                                        after a phase or at the end, after your commit. --test hands it to him,
                                        --nothing-to-test says the phase is built. Without them it stays in work
@@ -241,7 +245,7 @@ class Agents:
         with self.store.open() as db:
             read = db.execute("SELECT until FROM news_read WHERE brief = ?", (own["id"],)).fetchone()
             since = read["until"] if read else own["at"]
-            his = [line["text"] for line in sorted([*self.sum_up(self.verdicts(db, since)), *self.his_notes(db, since)], key=lambda line: -line["at"])]
+            his = [line["text"] for line in sorted([*self.sum_up(self.verdicts(db, since)), *self.his_notes(db, since), *self.his_checks(db, since)], key=lambda line: -line["at"])]
             others, same = self.by_agents(db, since, own)
         if not (his or others or same):
             return f"Nothing new since {when(since)}."
@@ -287,6 +291,11 @@ class Agents:
                 same.append("words for a round")
             else:
                 others.append((row["at"], f"{mark(row['who'])} {when(row['at'])}: new files, changed {quote(row['changed'], 200)}"))
+        for row in db.execute("SELECT * FROM mark_log WHERE kind = 'fix' AND at > ?", (since,)):
+            if row["who"] == f"agent {own['role']}":
+                same.append(f"mark {row['mark']}")
+            else:
+                others.append((row["at"], f"{mark(row['who'])} {when(row['at'])}, mark {row['mark']}: {quote(row['words'], 200)}"))
         for row in db.execute("SELECT * FROM agent_notes WHERE at > ? AND brief IS NOT ?", (since, own["id"])):
             if row["brief"] is None and row["role"] == own["role"]:
                 same.append("a report")
@@ -322,7 +331,7 @@ class Agents:
         notes = self.store.notes.all()
         with self.store.open() as db:
             authors = self.authors(db)
-            his = [*self.sum_up(self.verdicts(db, since)), *self.his_notes(db, since)]
+            his = [*self.sum_up(self.verdicts(db, since)), *self.his_notes(db, since), *self.his_checks(db, since)]
             reports = [self.report_line(row) for row in db.execute("SELECT * FROM agent_notes ORDER BY id DESC LIMIT 5")]
             unreported = self.store.timeline.unreported(db)
         counts = [f"{number} {word if number == 1 else many}" for number, word, many in (
@@ -520,48 +529,85 @@ class Agents:
 
     # ---------- Marks ----------
 
-    def topic_names(self):
-        return {item["name"]: topic["name"] for topic in self.store.review.lists()["art"] for part in topic["rounds"] for item in part["pieces"]}
+    @staticmethod
+    def his_checks(db, since):
+        """Where he said "fixed" or "still wrong"."""
+        return [{"at": row["at"], "older": False, "area": "art", "text": f"HIM {when(row['at'])}, mark {row['mark']} on {clean(row['title'])}: "
+                 + ("fixed" if row["kind"] == "fixed" else "still wrong") + (f": {quote(row['words'])}" if row["words"] else "")}
+                for row in db.execute(
+                    "SELECT mark_log.*, COALESCE(topics.name, marks.name) AS title FROM mark_log JOIN marks ON marks.id = mark_log.mark "
+                    "LEFT JOIN pieces ON pieces.area = 'art' AND pieces.name = marks.name LEFT JOIN rounds ON rounds.id = pieces.round "
+                    "LEFT JOIN topics ON topics.id = rounds.topic WHERE who = ? AND NOT undone AND mark_log.at > ?", (USER, since))]
 
     def open_marks(self):
         """One line for the brief: how many, and where to read them."""
-        topics, marks = self.topic_names(), [mark for mark in self.store.marks.sent(None) if mark["open"]]
+        marks = [mark for mark in self.store.marks.overview() if mark["open"]]
         if not marks:
             return []
-        names = list(dict.fromkeys(clean(topics[mark["name"]]) for mark in marks))
-        return [f"Open marks on pictures: {len(marks)}. Read them with tracker marks TOPIC: {', '.join(names[:8])}{', …' if len(names) > 8 else ''}"]
+        names, check = list(dict.fromkeys(clean(mark["title"]) for mark in marks)), sum(mark["answer"] is not None for mark in marks)
+        return [f"Open marks on pictures: {len(marks)}{f', {check} to be checked by him' if check else ''}. "
+                f"Read them with tracker marks TOPIC: {', '.join(names[:8])}{', …' if len(names) > 8 else ''}"]
 
     def marks(self, options):
         """The spots he marked. {PICTURE id name} becomes the path of a file on the agent's computer (see agent.py)."""
-        topic = self.one_topic(" ".join(options.topic), "art")
-        with self.store.open() as db:
-            names = {row["name"] for row in db.execute("SELECT pieces.name FROM pieces JOIN rounds ON rounds.id = pieces.round WHERE rounds.topic = ?", (topic["id"],))}
-        marks = self.store.marks.sent(names)
+        everything, text, hint = self.store.marks.overview(), " ".join(options.topic), ""
+        found = self.find_topic(text, "art")
+        marked = [topic for topic in found if any(mark["open"] and mark["topic"] == topic["id"] for mark in everything)]
+        if len(found) > 1 and len(marked) == 1:
+            found, hint = marked, f" ({len(found)} topics fit, only this one has open marks)"
+        topic = found[0] if len(found) == 1 else self.one_topic(text, "art")
+        marks = [mark for mark in everything if mark["topic"] == topic["id"]]
         chosen = [mark for mark in marks if mark["open"] or options.all]
-        older = len([mark for mark in marks if not mark["open"]])
-        lines = [f"# Marks on {clean(topic['name'])}: {len(marks) - older} open" + (f", {older} on older versions" if older else "")]
+        closed = sum(not mark["open"] for mark in marks)
+        lines = [f"# Marks on {clean(topic['name'])}: {len(marks) - closed} open" + (f", {closed} fixed" if closed else "") + hint]
         if chosen:
             lines += ["HIM lines are his words. Positions are in the pixels of the file he looked at. If that is a preview, they are NOT positions in the sprite:",
-                      "find the spot with the cut-out. It shows the spot twice, clean and with his line."]
-        for mark in chosen:
-            (left, top), (right, bottom) = ([pick(point[side] for point in mark["points"]) for side in (0, 1)] for pick in (min, max))
-            lines += ["", f"## Mark {mark['number']} on {clean(mark['name'])} ({clean(mark['file'])}), round {mark['round']}, sent {when(mark['said'])}"
-                      + ("" if mark["open"] else " [OLDER: this file is gone or was changed since]"),
-                      f"HIM: {quote(mark['words']) if mark['words'] else '(no words to this mark)'}",
-                      f"Spot: x {left}-{right}, y {top}-{bottom} of {mark['width']}x{mark['height']}" + (f", frame {mark['frame']} of {mark['frames']}" if mark["frames"] else "")]
-            if not mark["frames"] and mark["width"] > 3 * mark["height"]:
-                lines.append("This is a wide strip. The tracker doesn't know where its frames begin, so there is only the position.")
-            stem = re.sub(r"[^a-z0-9]+", "-", mark["name"].lower()).strip("-")[-60:]
-            place = f"{stem}-frame-{mark['frame']}" if mark["frames"] else stem
-            if mark["spot"]:
-                lines.append(f"Cut-out: {{PICTURE {mark['spot']} {place}-mark-{mark['number']}.png}}")
-            if mark["whole"]:
-                lines.append(f"Whole picture with all marks: {{PICTURE {mark['whole']} {place}-all.png}}")
-            if not mark["spot"]:
-                lines.append("There is no cut-out of it. Look at the position in the file.")
-        if older and not options.all:
-            lines += ["", f"{older} on older versions: tracker marks {quote(topic['name'])} --all"]
+                      "find the spot with the cut-out. It shows the spot twice, clean and with his line. Done something about one? tracker fix MARK \"WHAT YOU DID\""]
+        for mark_ in chosen:
+            lines += ["", *self.describe_mark(mark_)]
+        if closed and not options.all:
+            lines += ["", f"{closed} fixed ones: tracker marks {quote(topic['name'])} --all"]
         return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def describe_mark(one):
+        (left, top), (right, bottom) = ([pick(point[side] for point in one["points"]) for side in (0, 1)] for pick in (min, max))
+        answer = one["answer"]
+        state = "fixed, he says" if not one["open"] else "waits for his check" if answer else "open"
+        lines = [f"## Mark {one['id']} on {clean(one['name'])} ({clean(one['file'])}), round {one['round']}, sent {when(one['said'])}: {state}"
+                 + ("" if one["current"] else " [this file is gone or was changed since]"),
+                 f"HIM: {quote(one['words']) if one['words'] else '(no words to this mark)'}",
+                 f"Spot: x {left}-{right}, y {top}-{bottom} of {one['width']}x{one['height']}" + (f", frame {one['frame']} of {one['frames']}" if one["frames"] else "")
+                 + f", number {one['number']} on the picture"]
+        if not one["frames"] and one["width"] > 3 * one["height"]:
+            lines.append("This is a wide strip. The tracker doesn't know where its frames begin, so there is only the position.")
+        stem = re.sub(r"[^a-z0-9]+", "-", one["name"].lower()).strip("-")[-60:]
+        place = f"{stem}-frame-{one['frame']}" if one["frames"] else stem
+        if one["spot"]:
+            lines.append(f"Cut-out: {{PICTURE {one['spot']} {place}-mark-{one['id']}.png}}")
+        if one["whole"]:
+            lines.append(f"Whole picture with all marks: {{PICTURE {one['whole']} {place}-all.png}}")
+        if not one["spot"]:
+            lines.append("There is no cut-out of it. Look at the position in the file.")
+        for line in one["log"]:
+            about = f" (see {clean(line['name'])}{f', frame {line["frame"]}' if line['frame'] else ''})" if line["kind"] == "fix" and line["name"] else ""
+            said = {"fix": "", "fixed": "fixed", "wrong": "still wrong"}[line["kind"]]
+            lines.append(f"{mark(line['who'])} {when(line['at'])}: {': '.join(filter(None, [said, quote(line['words']) if line['words'] else '']))}{about}")
+        return lines
+
+    def fix(self, options):
+        did = clean(options.did)
+        if not did:
+            raise Refused("Say in one line what you did.")
+        if options.frame is not None and (options.file is None or options.frame < 1):
+            raise Refused("--frame counts from 1 and needs --file.")
+        name = self.file_name(options.file) if options.file else None
+        names = {item["name"] for _, _, item in self.store.marks.items()}
+        if name and name not in names:  # Also by its plain name, if only one file has it
+            same = [known for known in names if known.rpartition("/")[2] == name]
+            name = same[0] if len(same) == 1 else name
+        there = self.store.marks.fix(options.mark, f"agent {options.role}", did, name, options.frame)
+        return f"Saved. He compares mark {options.mark} now and says whether it is fixed." + ("" if there else f" {name} hasn't arrived yet: he sees it after the next sync.")
 
     def pictures(self, options):
         return json.dumps(self.store.marks.pictures(options.names))
@@ -574,7 +620,7 @@ class Agents:
         if what == "said":
             with self.store.open() as db:
                 since = self.parse_time(options.since) if options.since else 0
-                lines = [*self.verdicts(db, since), *self.his_notes(db, since)]
+                lines = [*self.verdicts(db, since), *self.his_notes(db, since), *self.his_checks(db, since)]
             return "\n".join([HEADER, *(line["text"] for line in sorted(lines, key=lambda line: -line["at"]))]) + "\n"
         if what == "reports":
             with self.store.open() as db:

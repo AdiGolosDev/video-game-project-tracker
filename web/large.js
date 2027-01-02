@@ -22,6 +22,7 @@ export function makeLarge({ marks, pieces, closed }) {
   let marking = false;
   let stroke = null; // What is being drawn, in pixels of the picture
   let selected = null; // The key of a mark
+  let first = 0; // The frame to stop at once the picture is there. 0: play
 
   const zoom = makeZoom($("#picture"), {
     onZoom: value => { $("#zoom-level").textContent = value === null ? "" : value >= 1 ? `${Math.round(value * 10) / 10}x` : `${Math.round(value * 100)}%`; },
@@ -63,9 +64,11 @@ export function makeLarge({ marks, pieces, closed }) {
       canvas.width = picture.width;
       canvas.height = picture.height;
       shown = { key: item.key, item, source, picture, canvas };
-      show(0);
+      const stop = Math.min(first, picture.delays.length);
+      first = 0;
+      show(Math.max(0, stop - 1));
       zoom.show(canvas, picture.width, picture.height, same);
-      play(picture.delays.length > 0 && !marking);
+      play(picture.delays.length > 0 && !marking && !stop);
       drawTools();
     } catch (problem) {
       if (source !== wanted) return;
@@ -122,7 +125,7 @@ export function makeLarge({ marks, pieces, closed }) {
 
   // ---------- Marks ----------
 
-  const mine = () => shown ? marks.of(shown.item) : [];
+  const mine = () => shown ? marks.of(shown.item).filter(mark => !mark.closed) : [];
   const here = () => mine().filter(mark => mark.frame === (shown.picture.delays.length ? frame + 1 : 0));
 
   function drawInk() {
@@ -316,8 +319,10 @@ export function makeLarge({ marks, pieces, closed }) {
   return {
     isOpen: () => large.open,
     close: () => large.close(),
-    open(wish, mark = false) {
+    // frame: stop there instead of playing
+    open(wish, mark = false, frame = 0) {
       key = wish;
+      first = frame;
       large.showModal();
       $("#picture").focus(); // Else the space bar would press the first button
       setMarking(mark);
