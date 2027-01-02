@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Goes to ~/Library/LaunchAgents/game-tracker.sync.plist. Replace PYTHON, CODE and LOG with full paths.
-     PYTHON must be 3.11 or newer. The one that comes with macOS is too old. -->
+     PYTHON must be 3.12 or newer. The one that comes with macOS is too old. -->
 <plist version="1.0">
 <dict>
   <key>Label</key><string>game-tracker.sync</string>

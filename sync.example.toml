@@ -6,9 +6,9 @@ known_hosts = "~/.config/game-tracker/known_hosts"  # One line: game-tracker-ser
 user = "me"                         # The name on the server
 agent_key = "~/.config/game-tracker/agent_key"  # See docs/agents.md
 programs = ["Godot"]                # The background job syncs while one is open for the game, or after a file changed
-tracker = "tracker/tracker.py"      # Where the code is on the server
+tracker = "tracker/tracker.py"      # Where the tracker's code is. On one computer the full path
 status_file = "tracker-status.md"  # A copy for agents without a connection, in the folder of the game. Let git ignore it
-code_history = true                 # Also keep every branch of the game's git repo on the server
+code_history = true                 # Also keep every branch of the game's git repo in the tracker's data
 
 # Copied completely
 folders = ["art", "music/exports", "music/in-game", "music/sfx"]
