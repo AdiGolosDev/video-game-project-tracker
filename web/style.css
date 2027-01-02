@@ -15,9 +15,10 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html { -webkit-tap-highlight-color: transparent; }
+/* Both have the page's colour and fill the window: an extension can give html a colour of its own, and that would show below a short page. */
+html { background: var(--page); -webkit-tap-highlight-color: transparent; }
 /* The script keeps the scroll position itself, so the browser must not. */
-body { overflow-anchor: none; margin: 0; padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); background: var(--page); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
+body { display: flow-root; min-height: 100vh; min-height: 100dvh; overflow-anchor: none; margin: 0; padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); background: var(--page); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
 h1, h2, h3, p { margin: 0; text-wrap: pretty; overflow-wrap: anywhere; }
 h1 { font-size: 18px; }
 h2 { font-size: 20px; line-height: 1.25; }
