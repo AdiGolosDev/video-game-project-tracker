@@ -28,7 +28,7 @@ from pathlib import Path
 from game_tracker import receive
 import sync
 import tracker
-from demo_game import songs
+from demo_game import songs, story
 from game_tracker.server import Handler, TrackerServer
 from game_tracker.store import Store
 
@@ -61,7 +61,7 @@ class DemoServer(TrackerServer):
 
 
 def prepare(folder):
-    """A new folder gets the demo's files. Another one is only used if the demo made it."""
+    """A new folder gets the demo's files and their story. Another one is only used if the demo made it."""
     settings = folder / "settings.toml"
     if settings.exists() and settings.read_text(encoding="utf-8").startswith(MADE):
         return settings
@@ -71,6 +71,7 @@ def prepare(folder):
     songs.make(folder / "files/music/exports", folder / "small", folder / "files")
     settings.write_text(f'{MADE}\nproject = "Slime vs Dragon"\ndata = {json.dumps(str(folder))}\nlow_space_gb = 0\n'
                         'listen = "127.0.0.1"\nhosts = ["127.0.0.1", "localhost"]\nnetworks = ["127.0.0.0/8"]\n', encoding="utf-8")
+    story.load(folder)
     return settings
 
 

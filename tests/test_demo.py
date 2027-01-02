@@ -8,13 +8,14 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import demo  # noqa: E402
-from game_tracker import library  # noqa: E402
+from game_tracker import agents, library  # noqa: E402
 import tracker  # noqa: E402
 from game_tracker.store import Store  # noqa: E402
 
@@ -64,10 +65,11 @@ class DemoTest(unittest.TestCase):
                 self.assertEqual(self.ask(server, **{name: "192.0.2.1"})[0], 403)
 
     def test_other_websites_cannot_write(self):
+        before = len(self.store.notes.all())
         server, body = self.serve(), json.dumps({"key": "0" * 32, "text": "hello"}).encode()
         for origin in ("http://evil.example", "null"):
             self.assertEqual(self.ask(server, "POST", "/api/note", body, Origin=origin, Content_Type="application/json")[0], 403)
-        self.assertEqual(self.store.notes.all(), [])
+        self.assertEqual(len(self.store.notes.all()), before)
 
     def test_folder(self):
         kept = self.folder / "files/art/draft/creatures/mine.png"
@@ -83,15 +85,35 @@ class DemoTest(unittest.TestCase):
             self.assertEqual([file.name for file in other.iterdir()], [name])
 
     def test_approve_and_new_round(self):
-        part = next(part for topic in self.store.review.lists()["art"] for part in topic["rounds"] if part["pieces"][0]["name"] == "creatures/slime_v3")
-        self.store.review.say(part["id"], part["token"], rating="approved")
         art = self.folder / "files/art"
-        (art / "draft/creatures/dragon_v4.png").write_bytes((art / "draft/creatures/dragon_v1.png").read_bytes())
-        demo.take_in(self.store, self.done)
-        self.assertTrue((art / library.POTENTIAL / "creatures/slime_v3.png").exists())
-        self.assertFalse((art / "draft/creatures/slime_v3.png").exists())
+        for name in ("slime_v4", "dragon_v4"):
+            (art / f"draft/creatures/{name}.png").write_bytes((art / "draft/creatures/dragon_v1.png").read_bytes())
+        done = demo.take_in(self.store, self.done)
+        part = next(part for topic in self.store.review.lists()["art"] for part in topic["rounds"] if part["pieces"][0]["name"] == "creatures/slime_v4")
+        self.store.review.say(part["id"], part["token"], rating="approved")
+        demo.take_in(self.store, done)
+        self.assertTrue((art / library.POTENTIAL / "creatures/slime_v4.png").exists())
+        self.assertFalse((art / "draft/creatures/slime_v4.png").exists())
         dragon = next(topic for topic in self.store.review.lists()["art"] if topic["name"] == "Dragon")
         self.assertEqual(sorted(part["number"] for part in dragon["rounds"]), [1, 2, 3, 4])
+
+    def test_the_story(self):
+        """Every verdict still belongs to its file, every mark has its pictures, and it all happened just now."""
+        lists = self.store.review.lists()
+        states = {item["name"]: item["rating"] for area in lists.values() for topic in area for part in topic["rounds"] for item in part["pieces"]}
+        self.assertEqual(states["dragon_fury_v2"], "approved")
+        self.assertEqual(states["creatures/slime_v1"], "keep-working")
+        self.assertEqual(states["creatures/dragon_v3"], "approved")
+        self.assertIsNone(states["slime_landing_v3"], "The visitor decides about it")
+        self.assertFalse([item["name"] for area in lists.values() for topic in area for part in topic["rounds"] for item in part["pieces"] if item["changed_since_rating"]])
+        with self.store.open() as db:
+            marks = db.execute("SELECT * FROM marks").fetchall()
+            self.assertLess(abs(time.time() - db.execute("SELECT MAX(at) FROM round_notes").fetchone()[0]), 60)
+        self.assertGreaterEqual(len(marks), 8)
+        for mark in marks:
+            self.assertTrue((self.store.marks.folder / f"{mark['spot']}.png").exists(), mark["words"])
+        brief = agents.Agents(self.store, self.settings).run(["brief", "--role", "art"])
+        self.assertIn("approved", brief)
 
     def test_songs_have_a_waveform(self):
         for song in self.store.review.lists()["music"]:

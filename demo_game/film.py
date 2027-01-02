@@ -23,6 +23,8 @@ ROUNDS = {
         "A": "Wet: a slap, then it sucks itself together", "B": "Bouncy: a short spring, hardly any water"}},
     "slime_landing_v2": {"slime": "slime_v2", "loud": (0.34, 0.15), "versions": {
         "A": "Wet, but softer: a small plop from a few metres, the second one is softer still"}},
+    "slime_landing_v3": {"slime": "slime_v3", "loud": (0.34, 0.15), "versions": {
+        "A": "The same sound as in round 2, with the new slime"}},
 }
 
 
@@ -82,7 +84,7 @@ def sound(version, loud_ones, soft):
 
 
 def make(name, made):
-    slime = subprocess.run(["ffmpeg", "-v", "error", "-i", FILES / f"art/draft/creatures/{made['slime']}.png", "-f", "rawvideo", "-pix_fmt", "rgba", "-"],
+    slime = subprocess.run(["ffmpeg", "-v", "error", "-i", next((FILES / "art").glob(f"*/creatures/{made['slime']}.png")), "-f", "rawvideo", "-pix_fmt", "rgba", "-"],
                            capture_output=True, check=True).stdout
     pictures = b"".join(frame(slime, number / FPS) for number in range(round(SECONDS * FPS)))
     target = FILES / "music/sfx/review" / name

@@ -25,6 +25,8 @@
 
 # The files of the demo game are published. The rules below still apply to them.
 !/demo_game/files/**
+!/demo_game/story/**
+!/docs/pictures/**
 
 # Private planning notes
 /TRACKER_HANDOFF.md
