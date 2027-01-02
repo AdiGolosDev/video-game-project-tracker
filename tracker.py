@@ -7,6 +7,7 @@
     tracker.py restore FILE     put a backup back; the state before is kept
     tracker.py tidy FILE        sort existing files into topics and rounds; --trial only shows it
     tracker.py import-notes FILE  fill in tasks and ideas from a list; --trial only shows it
+    tracker.py link FILE        say what existing rounds and marks were made for; --trial only shows it
     tracker.py agent ...        the only command of the agents' ssh key
     tracker.py sync-...         used by sync.py on the computer with the game
 """
@@ -114,7 +115,7 @@ def main():
     commands.add_parser("sync-begin").add_argument("--trial", action="store_true")
     commands.add_parser("sync-photo").add_argument("name")
     commands.add_parser("restore").add_argument("file", type=Path)
-    for name in ("tidy", "import-notes"):
+    for name in ("tidy", "import-notes", "link"):
         command = commands.add_parser(name)
         command.add_argument("file", type=Path)
         command.add_argument("--trial", action="store_true")
@@ -133,11 +134,11 @@ def main():
                 print(f"Saved {store.backup()}")
             case "restore":
                 print(f"Restored. The state before is in {store.restore(options.file)}")
-            case "tidy" | "import-notes":
+            case "tidy" | "import-notes" | "link":
                 plan = json.loads(options.file.read_text(encoding="utf-8"))
                 if not options.trial:
                     print(f"Saved {store.backup(f'before-{options.command}-' + time.strftime('%Y-%m-%d-%H%M%S'))}")
-                print("\n".join((store.review.tidy if options.command == "tidy" else store.notes.import_all)(plan, options.trial)))
+                print("\n".join({"tidy": store.review.tidy, "import-notes": store.notes.import_all, "link": store.closing.import_links}[options.command](plan, options.trial)))
             case "sync-photo":
                 folder = store.notes.photos if PHOTO_NAME.fullmatch(options.name) else store.marks.folder if PICTURE_NAME.fullmatch(options.name) else None
                 if folder is None:

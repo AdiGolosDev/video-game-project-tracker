@@ -73,6 +73,11 @@ NOTE_ACTIONS = {
     "/api/note/change": ("change", ("number", "changes"), ()),
     "/api/note/undo": ("undo", ("number",), ()),
 }
+CLOSING_ACTIONS = {
+    "/api/link": ("link", ("note",), ("rounds", "marks")),
+    "/api/unlink": ("unlink", ("note", "kind", "target"), ()),
+    "/api/note/reopen": ("reopen", ("number",), ()),
+}
 PAGE_POLICY = "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 # A picture can contain code (SVG). Opened on its own it must not be able to do anything.
 FILE_POLICY = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox"
@@ -193,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/all":
             store = self.server.store
             body = {"project": self.server.settings["project"], "lists": store.review.lists(), "drafts": store.review.drafts(),
-                    "marks": store.marks.for_page(), "open_marks": store.marks.open_for_page(), "notes": store.notes.all(), "areas": self.server.settings["areas"],
+                    "marks": store.marks.for_page(), "open_marks": store.marks.open_for_page(), "notes": store.notes.all(), "belongs": store.closing.for_page(), "areas": self.server.settings["areas"],
                     "sessions": store.timeline.newest_session(),
                     "low_space": self.server.low_space(), **store.status()}
             self.reply_cached(encode(body), "application/json")
@@ -257,6 +262,8 @@ class Handler(BaseHTTPRequestHandler):
                 place, (name, needed, optional) = store.notes, NOTE_ACTIONS[self.path]
             elif self.path in MARK_ACTIONS:
                 place, (name, needed, optional) = store.marks, MARK_ACTIONS[self.path]
+            elif self.path in CLOSING_ACTIONS:
+                place, (name, needed, optional) = store.closing, CLOSING_ACTIONS[self.path]
             else:
                 self.reply_json(404, {"error": "Not found"})
                 return

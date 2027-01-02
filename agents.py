@@ -142,18 +142,19 @@ def make_parser(roles):
             ("--topic", {}), ("--priority", {"choices": PRIORITIES, "default": "next"}), ("--milestone", {"type": int}), ("--after", {"type": int}))
     command("start", number)
     command("hand", number, ("need", {}))
-    command("done", number, ("--nothing-to-judge", {"action": "store_true"}))
-    command("fix", ("mark", {"type": int}), ("did", {}), ("--file", {}), ("--frame", {"type": int}), ("--from", {"dest": "start"}))
+    command("done", number, ("--nothing-to-judge", {"action": "store_true"}), ("--ok", {}), ("--anyway", {"action": "store_true"}))
+    command("link", number, ("--topic", {}), ("--round", {"type": int}), ("--marks", {"nargs": "+", "type": int, "default": []}), ("--kind", {"choices": tuple(library.FIND)}))
+    command("fix", ("mark", {"type": int}), ("did", {}), ("--file", {}), ("--frame", {"type": int}), ("--from", {"dest": "start"}), ("--task", {"type": int}))
     command("round", ("topic", {}), ("--files", {"nargs": "+", "required": True}), ("--changed", {"required": True}), ("--look", {"default": ""}),
-            ("--kind", {"choices": tuple(library.FIND), "default": "art"}), ("--new-topic", {"action": "store_true"}))
+            ("--kind", {"choices": tuple(library.FIND), "default": "art"}), ("--new-topic", {"action": "store_true"}), ("--task", {"type": int, "nargs": "+", "default": []}))
     command("report", ("--did", {"required": True}), ("--next", {"required": True}), ("--problems", {"default": ""}), ("--test", {"default": ""}),
             ("--nothing-to-test", {"action": "store_true"}), ("--phase", {"type": int}), ("--brief", {}))
     return parser
 
 
 OPTIONS = ("--role", "--key", "--since", "--text", "--area", "--topic", "--priority", "--changed", "--look", "--kind", "--did", "--next", "--brief",
-           "--milestone", "--after", "--problems", "--test", "--phase", "--file", "--frame", "--from")
-FLAGS = ("--files", "--new-topic", "--nothing-to-judge", "--nothing-to-test", "--all")
+           "--milestone", "--after", "--problems", "--test", "--phase", "--file", "--frame", "--from", "--ok", "--round")
+FLAGS = ("--files", "--new-topic", "--nothing-to-judge", "--nothing-to-test", "--all", "--anyway", "--task", "--marks")
 
 
 def keep_dashes(words):
@@ -185,16 +186,21 @@ Writing ({roles}):
                                        for everything he can see, hear or play: he judges it
   tracker done NUMBER --nothing-to-judge --role ROLE
                                        only for tasks this role added, if there is nothing for him to judge
-  tracker round TOPIC --files NAME... --changed "..." [--look "..."] --role ROLE [--kind music|effects] [--new-topic]
+  tracker done NUMBER --ok "HIS WORDS" --role ROLE
+                                       closes a task or phase because he said so. His exact words, never yours: he sees them and
+                                       who closed it. Older rounds of it are put aside, its open marks closed
+  tracker round TOPIC --files NAME... --changed "..." [--look "..."] --role ROLE [--kind music|effects] [--new-topic] [--task NUMBER]
                                        says which topic new files belong to, what changed, and what he should look at
-  tracker fix MARK "WHAT YOU DID" [--file NAME [--frame NUMBER | --from 0:40]] --role ROLE
+  tracker link TASK [--topic TOPIC [--round N]] [--marks N...] --role ROLE
+                                       what was made for a task or phase. Without --round the newest one
+  tracker fix MARK "WHAT YOU DID" [--file NAME [--frame NUMBER | --from 0:40]] [--task NUMBER] --role ROLE
                                        about a spot he marked, with its number from tracker marks. Name the file that shows it if it
                                        is another one. Only he says whether it is fixed
   tracker report --did "..." --next "..." [--problems "..."] [--phase NUMBER] [--test "WHAT HE SHOULD TEST" | --nothing-to-test] --brief ID --role ROLE
                                        after a phase or at the end, after your commit. --test hands it to him,
                                        --nothing-to-test says the phase is built. Without them it stays in work
 Files, verdicts and commits arrive by themselves. Only the user approves, discards, comments in Review, accepts ideas, answers
-questions, changes decisions and signs off phases and milestones."""
+questions, changes decisions and signs off milestones."""
 
 
 class Agents:
@@ -297,10 +303,12 @@ class Agents:
     def by_agents(self, db, since, own):
         """(lines about other agents, what sessions of the same role did in a few words). Its own report isn't news."""
         others, same, notes = [], [], {}
+        words = {row["line"]: row["words"] for row in db.execute("SELECT line, words FROM closings WHERE words IS NOT NULL AND reopened IS NULL")}
         for row in db.execute("SELECT * FROM note_log WHERE who LIKE 'agent %' AND NOT undone AND at > ? ORDER BY id", (since,)):
             before, after = json.loads(row["before"] or "{}"), json.loads(row["after"])
             new = not before or notes.get(row["note"], ("",))[0].startswith("new")
             state = {"doing": "in work", "waiting": "waits for him", "built": "built", "done": "done"}.get(after["state"], "")
+            state += f", says he wrote {quote(words[row['id']], 200)}" if row["id"] in words else ""
             what = ", ".join(filter(None, (f"new {after['kind']}" if new else "", state))) or "changed"
             notes[row["note"]] = (what, row["who"], row["at"], after["title"])
         for number, (what, who, at, title) in notes.items():
@@ -512,6 +520,8 @@ class Agents:
                 what = f"new {after['kind']}"
             elif before["kind"] != after["kind"]:
                 what = f"made this a {after['kind']}"
+            elif before["state"] == "done" and after["kind"] in ("task", "phase"):
+                what = "opened again"
             elif before["state"] == "waiting" and after["state"] in ("doing", "todo", "planned"):
                 what = "sent back"
             elif before["state"] != after["state"]:
@@ -581,7 +591,7 @@ class Agents:
         marks = [mark for mark in everything if mark["topic"] == topic["id"]]
         chosen = [mark for mark in marks if mark["open"] or options.all]
         closed = sum(not mark["open"] for mark in marks)
-        lines = [f"# Marks on {clean(topic['name'])}: {len(marks) - closed} open" + (f", {closed} fixed" if closed else "") + hint]
+        lines = [f"# Marks on {clean(topic['name'])}: {len(marks) - closed} open" + (f", {closed} closed" if closed else "") + hint]
         if chosen and topic["area"] == "music":
             lines += ["HIM lines are his words. You can't hear the sound, but you can measure it. Done something about one? tracker fix MARK \"WHAT YOU DID\""]
         elif chosen:
@@ -590,14 +600,14 @@ class Agents:
         for mark_ in chosen:
             lines += ["", *self.describe_mark(mark_)]
         if closed and not options.all:
-            lines += ["", f"{closed} fixed ones: tracker marks {quote(topic['name'])} --all"]
+            lines += ["", f"{closed} closed ones: tracker marks {quote(topic['name'])} --all"]
         return "\n".join(lines) + "\n"
 
     @staticmethod
     def describe_mark(one):
         (left, top), (right, bottom) = ([pick(point[side] for point in one["points"]) for side in (0, 1)] for pick in (min, max))
         answer = one["answer"]
-        state = "fixed, he says" if not one["open"] else "waits for his check" if answer else "open"
+        state = ("closed " + one["log"][-1]["words"] if one["log"][-1]["kind"] == "closed" else "fixed, he says") if not one["open"] else "waits for his check" if answer else "open"
         lines = [f"## Mark {one['id']} on {clean(one['name'])} ({clean(one['file'])}), round {one['round']}, sent {when(one['said'])}: {state}"
                  + ("" if one["current"] else " [this file is gone or was changed since]"),
                  f"HIM: {quote(one['words']) if one['words'] else '(no words to this mark)'}",
@@ -627,8 +637,8 @@ class Agents:
         for line in one["log"]:
             place = "" if line["frame"] is None else f", from {clock(line['frame'])}" if one["area"] == "music" else f", frame {line['frame']}"
             about = f" (see {clean(line['name'])}{place})" if line["kind"] == "fix" and line["name"] else ""
-            said = {"fix": "", "fixed": "fixed", "wrong": "still wrong"}[line["kind"]]
-            lines.append(f"{mark(line['who'])} {when(line['at'])}: {': '.join(filter(None, [said, quote(line['words']) if line['words'] else '']))}{about}")
+            said = {"fix": "", "fixed": "fixed", "wrong": "still wrong", "closed": "closed"}[line["kind"]]
+            lines.append(f"{mark(line['who'])} {when(line['at'])}: {f'closed {line["words"]}' if line['kind'] == 'closed' else ': '.join(filter(None, [said, quote(line['words']) if line['words'] else '']))}{about}")
         return lines
 
     def fix(self, options):
@@ -648,6 +658,8 @@ class Agents:
         if name and name not in names:  # Also by its plain name, if only one file has it
             same = [known for known in names if known.rpartition("/")[2] == name]
             name = same[0] if len(same) == 1 else name
+        if options.task is not None:
+            self.store.closing.link(options.task, marks=[options.mark], who=f"agent {options.role}")
         there = self.store.marks.fix(options.mark, f"agent {options.role}", did, name, frame)
         return f"Saved. He compares mark {options.mark} now and says whether it is fixed." + ("" if there else f" {name} hasn't arrived yet: he sees it after the next sync.")
 
@@ -697,6 +709,7 @@ class Agents:
         lines = [HEADER, f"#{note['id']} {', '.join(facts)}", f"{who} {quote(note['title'])}", *(f"{who} | {clean(part)}" for part in note["text"].splitlines())]
         lines += [f"TO DO FOR HIM | {clean(note['need'])}"] if note["need"] else []
         lines += [f"HIM, answer | {clean(part)}" for part in (note["answer"] or "").splitlines()]
+        lines += self.belongings(note["id"])
         lines += [f"{mark(line['who'])} {when(line['at'])}: {'written' if line['new'] else 'changed ' + ', '.join(line['changed'])}" for line in self.store.notes.log(note["id"])[:20]]
         return "\n".join(lines) + "\n"
 
@@ -794,6 +807,10 @@ class Agents:
         return f"#{note['id']} waits for the user."
 
     def done(self, options):
+        if options.ok is not None:
+            return self.close(options)
+        if options.anyway:
+            raise Refused("--anyway only works with --ok \"HIS WORDS\".")
         note = self.own_note(options.number)
         if note["made_by"] != f"agent {options.role}":
             raise Refused(f"#{note['id']} isn't a task that {options.role} added. Hand it over: tracker hand {note['id']} \"what he should check\"")
@@ -801,8 +818,57 @@ class Agents:
             raise Refused(f"#{note['id']} is {note['state']}, so it can't be finished.")
         if not options.nothing_to_judge:
             raise Refused(f"Can he see, hear or play it? Then: tracker hand {note['id']} \"what he should check\". If not, add --nothing-to-judge")
+        with self.store.open() as db:
+            unseen = self.store.closing.plan(db, note["id"])["unseen"]
+        if unseen:
+            raise Refused(f"He can judge something of it: {'; '.join(text for _, text in unseen)}. Hand it over, or close it with his words: --ok")
         self.store.notes.change(note["id"], {"state": "done"}, who=f"agent {options.role}")
         return f"#{note['id']} is done."
+
+    def close(self, options):
+        """With his words. He sees who said so, and opens it again with one tap."""
+        if options.nothing_to_judge:
+            raise Refused("Either --ok or --nothing-to-judge.")
+        words = clean(options.ok)
+        plan = self.store.closing.close(options.number, f"agent {options.role}", words, options.anyway)
+        with self.store.open() as db:
+            place = self.store.closing.find(db, words)
+        did = [*([f"{len(plan['rounds'])} {'round' if len(plan['rounds']) == 1 else 'rounds'} put aside"] if plan["rounds"] else []), *([f"{len(plan['marks'])} {'mark' if len(plan['marks']) == 1 else 'marks'} closed"] if plan["marks"] else [])]
+        return (f"#{options.number} is done. He sees that you closed it and say he wrote {quote(words)}. "
+                + (f"The tracker found that in {clean(place)}." if place else "The tracker has no such words of his, and shows him that.")
+                + (f" {', '.join(did)}." if did else ""))
+
+    def link(self, options):
+        if options.topic is None and not options.marks:
+            raise Refused("Say what belongs to it: --topic TOPIC or --marks NUMBER")
+        if options.round is not None and options.topic is None:
+            raise Refused("--round needs --topic.")
+        rounds = []
+        if options.topic is not None:
+            topic = self.one_topic(options.topic, options.kind)
+            with self.store.open() as db:
+                there = {row["number"]: row["id"] for row in db.execute("SELECT id, number FROM rounds WHERE topic = ? ORDER BY number", (topic["id"],))}
+            number = options.round if options.round is not None else max(there)
+            if number not in there:
+                raise Refused(f"{clean(topic['name'])} has no round {number}. Rounds: {', '.join(map(str, there))}")
+            rounds = [there[number]]
+        new = self.store.closing.link(options.number, rounds, options.marks, f"agent {options.role}")
+        return f"#{options.number}: {new} new." if new else f"That belonged to #{options.number} already."
+
+    def belongings(self, number):
+        """What belongs to a task, and how it was closed, as lines."""
+        known = self.store.closing.for_page().get(number)
+        if not known:
+            return []
+        self.store.review.lists()
+        with self.store.open() as db:
+            names = {row["id"]: f"{clean(row['name'])}, round {row['number']}" for row in db.execute("SELECT rounds.id, rounds.number, topics.name FROM rounds JOIN topics ON topics.id = topic")}
+        parts = [names[part] + (f" ({self.store.review.rounds[part]['status'].replace('-', ' ')})" if part in self.store.review.rounds else "") for part in known["rounds"] if part in names]
+        lines = [f"Belongs to it: {'; '.join([*parts, *(f'mark {number}' for number in known['marks'])])}"] if parts or known["marks"] else []
+        closed = known["closed"]
+        if closed and closed["words"]:
+            lines.append(f"{mark(closed['who'])} {when(closed['at'])}: closed it and says he wrote {quote(closed['words'])} ({clean(closed['place']) if closed['place'] else 'not found in the tracker'})")
+        return lines + [f"He hadn't judged when it closed: {clean(text)}" for text in (closed["unseen"] if closed else [])]
 
     def report(self, options):
         """What the tracker can't see by itself. One call, one transaction: the report, its phase and what he should test."""
@@ -861,7 +927,7 @@ class Agents:
                 raise Refused(f"{problem} For a new thing add --new-topic.") from None
         result = self.store.review.name_round(
             options.kind, topic and topic["id"], clean(options.topic, 80), [self.file_name(name) for name in options.files],
-            f"agent {options.role}", clean(options.changed, 400), clean(options.look, 400))
+            f"agent {options.role}", clean(options.changed, 400), clean(options.look, 400), options.task)
         return result
 
     @staticmethod

@@ -89,7 +89,7 @@ function reviewWords({ title, verdicts, comments, marks, fixed, wrong, arrived, 
 
 function words(line) {
   if (line.kind === "review") return reviewWords(line);
-  if (line.kind === "note") return `${noteWords(line)}: ${line.title}${line.who === "user" ? "" : ` · by ${line.who}`}`;
+  if (line.kind === "note") return `${noteWords(line)}: ${line.title}${line.who === "user" ? "" : ` · by ${line.who}`}${line.words ? `, who says you wrote: “${line.words}”` : ""}`;
   if (line.kind === "session") return byAgent(line.who, line.did);
   if (line.kind === "idea") return line.ideas.length === 1 ? `1 new idea: ${line.ideas[0].title}` : `${line.ideas.length} new ideas`;
   return line.title === null ? `${plural(line.commits, "commit")} on the main branch` : `Merged: ${line.title} (${plural(line.commits, "commit")})`;
@@ -291,6 +291,13 @@ export function makeHome({ get, notes, showError, showMessage, showReview, showM
       });
   }
 
+  // An agent closed it with his words: he reads them in full, and one tap opens it again
+  function closedLine() {
+    const made = holder("div", "short held", "info", "whole");
+    made.append(button("Open again", null));
+    return made;
+  }
+
   function drawHappened() {
     const missing = timeline?.unreported;
     write(unreported, missing ? `${plural(missing.count, "newer commit")} without a report. Newest: ${missing.newest}` : "");
@@ -303,10 +310,10 @@ export function makeHome({ get, notes, showError, showMessage, showReview, showM
     const entries = [...reports, ...lines];
     if (!entries.length) entries.push({ text: timeline ? "Nothing yet." : problem ? `Can't load it: ${problem}` : "Loading…" });
     keyed(happened.rows, entries,
-      ({ report, line, name }) => report ? `report ${report.id}` : line ? lineKey(line, name) : "empty",
-      ({ report }) => report
+      ({ report, line, name }) => report ? `report ${report.id}` : line ? `${lineKey(line, name)}${line.words ? " closed" : ""}` : "empty",
+      ({ report, line }) => report
         ? holder("div", "item held", "info", "excerpt", "info excerpt", "info excerpt")
-        : holder("div", "short held", "info", "one-line"),
+        : line?.words ? closedLine() : holder("div", "short held", "info", "one-line"),
       (made, { report, line, name, text }) => {
         if (report) {
           const [date, did, problems, next] = made.children;
@@ -318,7 +325,8 @@ export function makeHome({ get, notes, showError, showMessage, showReview, showM
         }
         write(made.firstChild, line ? shortDay(name) : "");
         made.firstChild.hidden = !line;
-        write(made.lastChild, line ? words(line) : text);
+        write(made.children[1], line ? words(line) : text);
+        if (made.children[2]) made.children[2].onclick = () => notes.reopen(line.note);
       });
   }
 

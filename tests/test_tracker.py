@@ -1493,6 +1493,165 @@ class MarksTest(TrackerTest):
         put(self.game / "art/draft/enemies/slime.png", text, OLD + at)
         self.sync()
 
+    # ---------- Tasks that close with his words ----------
+
+    def task(self, title="Draw a troll", **values):
+        return self.store.notes.add(f"key {title}", title, kind=values.pop("kind", "task"), **values)
+
+    def state(self, number):
+        return next(note for note in self.store.notes.all() if note["id"] == number)
+
+    def troll_round(self, number, *tasks, words="new"):
+        for pose in ("idle", "walk"):
+            put(self.game / f"art/draft/enemies/troll_v{number}_{pose}.png", f"{number} {pose}")
+        return self.tracker("round", "Troll", *(["--new-topic"] if number == 1 else []), "--files", f"troll_v{number}_idle", f"troll_v{number}_walk",
+                            "--changed", words, "--role", "art", *(["--task", *map(str, tasks)] if tasks else []))
+
+    def test_closing_with_his_words(self):
+        task = self.task()
+        self.store.notes.change(task, {"state": "waiting", "need": "Look at it"})
+        self.assertIn(f"It belongs to #{task}.", self.troll_round(1, task))
+        self.rate("art", "enemies/troll_v1_idle", "keep-working", comment="The nose can be much bigger")
+        close = ("done", str(task), "--role", "planner", "--ok")
+        for words in ("", " ", "...", "\n"):
+            self.assertIn("words are missing", self.tracker(*close, words, works=False))
+        self.assertIn("--ok", self.tracker("done", str(task), "--role", "planner", "--anyway", works=False))
+        self.assertEqual(self.state(task)["state"], "waiting")
+        text = self.tracker(*close, "nose can be much BIGGER!", "--key", "c" * 32)
+        self.assertIn("found that in his comment on enemies/troll_v1_idle", text)
+        self.assertIn("1 round put aside", text)
+        self.assertEqual(self.tracker(*close, "nose can be much BIGGER!", "--key", "c" * 32), text)  # Sent twice
+        self.assertEqual((self.state(task)["state"], self.state(task)["finished_by"]), ("done", "agent planner"))
+        part = self.part("art", "enemies/troll_v1_idle")
+        self.assertEqual((part["status"], part["rating"]), ("aside", "keep-working"))  # No verdict is made up
+        self.assertIn(f'AGENT PLANNER', self.tracker("show", "note", str(task)))
+        self.assertIn('says he wrote "nose can be much BIGGER!"', self.tracker("show", "note", str(task)))
+        self.assertNotIn("HIM", "\n".join(line for line in self.tracker("show", "note", str(task)).splitlines()[1:] if "BIGGER" in line).split("says")[0])
+        line = next(line for day in self.store.timeline.days()["days"] for line in day["lines"] if line.get("note") == task)
+        self.assertEqual((line["who"], line["words"]), ("agent planner", "nose can be much BIGGER!"))
+        self.assertIn("is done already", self.tracker(*close, "again and again", works=False))
+        self.store.closing.reopen(task)
+        self.assertEqual((self.state(task)["state"], self.state(task)["need"]), ("waiting", "Look at it"))
+        self.assertEqual(self.part("art", "enemies/troll_v1_idle")["status"], "keep-working")
+        self.assertIn("opened again", self.tracker("show", "said"))
+        with self.assertRaises(Refused):
+            self.store.closing.reopen(task)
+        self.assertIn("has no such words", self.tracker(*close, "never written anywhere"))
+
+    def test_only_tasks_and_phases_close_with_his_words(self):
+        milestone = self.task("First level", kind="milestone")
+        phase = self.task("Walls", kind="phase", milestone=milestone)
+        for number in (milestone, self.task("A song", kind="idea"), self.task("Which colour?", kind="question")):
+            self.assertIn("isn't a task or phase", self.tracker("done", str(number), "--ok", "yes do it please", "--role", "planner", works=False))
+        with self.assertRaises(Refused):
+            self.store.notes.change(milestone, {"state": "done"}, who="agent planner")
+        self.store.notes.change(phase, {"state": "waiting", "need": "Play it"})
+        with self.assertRaises(Refused):
+            self.store.notes.change(phase, {"state": "done"}, who="agent planner")
+        self.tracker("done", str(phase), "--ok", "the walls are good", "--role", "planner")
+        self.assertEqual(self.state(phase)["state"], "done")
+
+    def test_what_he_has_not_judged_is_named_first(self):
+        task, close = self.task(), None
+        close = ("done", str(task), "--ok", "it can go into the game", "--role", "planner")
+        number = self.mark()
+        self.tracker("fix", str(number), "rounder", "--role", "art", "--task", str(task))
+        self.troll_round(1, task)
+        text = self.tracker(*close, "--anyway", works=False)
+        for words in ("Troll, round 1: 2 of 2 files", f"mark {number}", "only counts after"):
+            self.assertIn(words, text)
+        self.assertEqual(self.state(task)["state"], "todo")
+        self.assertIn("NOT closed", self.tracker("done", str(task), "--ok", "other role", "--role", "art", "--anyway", works=False))  # Another agent wasn't told
+        self.troll_round(2, task)  # Something was added since
+        self.assertIn("has changed", self.tracker(*close, "--anyway", works=False))
+        text = self.tracker(*close, "--anyway")
+        self.assertIn("1 round put aside, 1 mark closed", text)
+        self.assertEqual(self.part("art", "enemies/troll_v2_walk")["status"], "aside")
+        self.assertIsNone(self.one(number))
+        self.assertIn(f"closed with #{task}", self.tracker("marks", "slime", "--all"))
+        self.assertIn("closed already", self.tracker("fix", str(number), "again", "--role", "art", works=False))
+        closed = self.store.closing.for_page()[task]["closed"]
+        self.assertEqual(len(closed["unseen"]), 2)  # He sees later what was closed unseen
+        self.assertIn("hadn't judged when it closed", self.tracker("show", "note", str(task)))
+        self.store.closing.reopen(task)
+        self.assertIsNotNone(self.one(number))
+        self.assertEqual(self.part("art", "enemies/troll_v2_walk")["status"], "review")
+        mine = re.search(r"#(\d+)", self.tracker("add", "task", "Mine", "--role", "art"))[1]
+        self.tracker("link", mine, "--topic", "troll", "--marks", str(number), "--role", "art")
+        self.store.closing.unlink(task, "mark", number)  # What belongs to another open task as well would stay
+        self.assertIn("He can judge", self.tracker("done", mine, "--nothing-to-judge", "--role", "art", works=False))
+
+    def test_what_stays_when_a_task_closes(self):
+        task, other = self.task(), self.task("Another one")
+        self.troll_round(1, task, other)
+        number = self.mark()
+        self.store.closing.link(other, marks=[number])
+        self.store.closing.link(task, marks=[number])
+        self.store.notes.change(task, {"state": "done"})
+        self.assertEqual(self.part("art", "enemies/troll_v1_idle")["status"], "review")  # It belongs to the other task, too
+        self.assertIsNotNone(self.one(number))
+        # One file approved, one never judged: a round is only put aside as a whole, so it stays
+        self.rate_file("art", "enemies/troll_v1_idle", "approved")
+        self.assertIn("1 of 2 files", self.store.closing.for_page()[other]["unseen"][1])
+        files = sorted(path.relative_to(self.game).as_posix() for path in self.game.rglob("*.png"))
+        line = self.store.notes.change(other, {"state": "done"})
+        self.assertEqual(self.part("art", "enemies/troll_v1_walk")["status"], "review")
+        self.assertIsNone(self.one(number))
+        self.assertEqual(files, sorted(path.relative_to(self.game).as_posix() for path in self.game.rglob("*.png")))
+        self.store.notes.undo(line)  # The undo right after "Done" takes all of it back
+        self.assertIsNotNone(self.one(number))
+
+    def test_opening_again_keeps_what_he_changed_since(self):
+        task = self.task()
+        self.troll_round(1, task)
+        self.store.notes.change(task, {"state": "done"})
+        part = self.part("art", "enemies/troll_v1_idle")
+        self.assertEqual(part["status"], "aside")
+        self.rate("art", "enemies/troll_v1_idle", "discard")
+        self.store.closing.reopen(task)
+        self.assertEqual(self.part("art", "enemies/troll_v1_idle")["status"], "discard")
+
+    def test_an_older_version_opened_the_task_again(self):
+        task, number = self.task(), self.mark()
+        self.troll_round(1, task)
+        self.store.closing.link(task, marks=[number])
+        self.store.notes.change(task, {"state": "done"})
+        self.assertIsNone(self.one(number))
+        with self.store.change() as db:
+            db.execute("UPDATE notes SET state = 'todo' WHERE id = ?", (task,))
+        self.store = Store(self.data)
+        self.assertIsNotNone(self.one(number))
+        self.assertEqual(self.part("art", "enemies/troll_v1_idle")["status"], "review")
+        self.assertIsNone(self.store.closing.for_page()[task]["closed"])
+
+    def test_links_follow_the_files(self):
+        task = self.task()
+        self.troll_round(1, task)
+        part = self.part("art", "enemies/troll_v1_idle")
+        new = self.store.review.split(part["id"], ["enemies/troll_v1_walk"], "Walk")
+        self.assertEqual(self.store.closing.for_page()[task]["rounds"], sorted([part["id"], new]))
+        self.store.review.join([self.part("art", "enemies/slime")["id"], new])
+        self.assertIn(self.part("art", "enemies/slime")["id"], self.store.closing.for_page()[task]["rounds"])
+        with self.store.open() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM links WHERE kind = 'round' AND target NOT IN (SELECT id FROM rounds)").fetchone())
+        self.store.closing.unlink(task, "round", part["id"])
+        self.assertNotIn(part["id"], self.store.closing.for_page()[task]["rounds"])
+        for values in ((task, [99999], []), (task, [], [99999]), (99999, [part["id"]], []), (task, ["x"], []), (task, "ab", [])):
+            with self.assertRaises(Refused):
+                self.store.closing.link(*values)
+        self.assertIn("It belongs to no task", self.troll_round(2))
+
+    def test_links_for_what_was_there_before(self):
+        task, number = self.task(), self.mark()
+        plan = [{"task": task, "topics": [{"topic": "Slime", "rounds": [1]}], "marks": [number]}]
+        self.assertIn("only a trial", self.store.closing.import_links(plan, True)[-1])
+        self.assertNotIn(task, self.store.closing.for_page())
+        self.store.closing.import_links(plan, False)
+        self.assertIn("(0 new)", self.store.closing.import_links(plan, False)[0])
+        self.assertEqual(self.store.closing.for_page()[task]["marks"], [number])
+        with self.assertRaises(Refused):
+            self.store.closing.import_links([*plan, {"task": task, "topics": [{"topic": "Nobody"}]}], False)
+
     def test_only_he_closes_a_mark(self):
         number = self.mark()
         marks = self.store.marks
@@ -1520,7 +1679,7 @@ class MarksTest(TrackerTest):
         marks.judge(number, "wrong", "look again")
         line = marks.judge(number, "fixed")
         self.assertIsNone(self.one(number))
-        self.assertIn("0 open, 1 fixed", self.tracker("marks", "slime"))
+        self.assertIn("0 open, 1 closed", self.tracker("marks", "slime"))
         self.assertRegex(self.tracker("marks", "slime", "--all"), 'still wrong: "look again"\nHIM .*: fixed\n')
         self.assertIn("fixed already", self.tracker("fix", str(number), "more", "--role", "art", works=False))
         for action in (lambda: marks.judge(number, "wrong"), lambda: marks.judge(99, "fixed"), lambda: marks.judge(hidden, "fixed"), lambda: marks.undo(1)):

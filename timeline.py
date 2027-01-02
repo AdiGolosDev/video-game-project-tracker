@@ -103,6 +103,8 @@ class Timeline:
     def notes(db):
         """What happened to tasks, questions and milestones: the last step of each day. New ideas are one line per day."""
         lines, ideas = {}, {}
+        # Closed by an agent with his words: he sees them, and can open it again
+        words = {row["line"]: row["words"] for row in db.execute("SELECT line, words FROM closings WHERE words IS NOT NULL AND reopened IS NULL")}
         for row in db.execute("SELECT * FROM note_log WHERE NOT undone AND who != 'import' ORDER BY id"):
             before, after = json.loads(row["before"] or "null"), json.loads(row["after"])
             key, day = (row["note"], day_of(row["at"])), day_of(row["at"])
@@ -116,7 +118,7 @@ class Timeline:
             if new or before["kind"] != after["kind"] or before["state"] != after["state"]:
                 added = new or before["kind"] != after["kind"] or key in lines and lines[key]["added"]
                 lines[key] = {"kind": "note", "at": row["at"], "note": row["note"], "type": after["kind"], "title": after["title"],
-                              "state": after["state"], "added": bool(added), "who": row["who"]}
+                              "state": after["state"], "added": bool(added), "who": row["who"], "words": words.get(row["id"])}
         return [*lines.values(), *ideas.values()]
 
     def newest_session(self):

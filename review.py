@@ -548,6 +548,7 @@ class Review:
                     db.execute("UPDATE pieces SET round = ? WHERE round = ?", (first["id"], part["id"]))
                     self.move_drafts(db, part["id"], first["id"])
                     db.execute("UPDATE rounds SET replaced_by = ? WHERE replaced_by = ?", (first["id"], part["id"]))
+                    self.store.closing.copy_links(db, part["id"], first["id"])
                     db.execute("DELETE FROM rounds WHERE id = ?", (part["id"],))
                 self.keep_exceptions(db, first["id"])
                 db.execute("UPDATE rounds SET alone = 1 WHERE id = ?", (first["id"],))  # Sorted by hand now
@@ -568,6 +569,7 @@ class Review:
             with self.store.change() as db:
                 new = self.new_round(db, self.new_topic(db, part["area"], name or title(min(names, key=len))), 1)
                 db.execute("UPDATE rounds SET alone = 1 WHERE id = ?", (new,))
+                self.store.closing.copy_links(db, number, new)
                 for piece in names:
                     db.execute("UPDATE pieces SET round = ? WHERE area = ? AND name = ?", (new, part["area"], piece))
             return new
@@ -588,9 +590,9 @@ class Review:
     def new_round(db, topic, number):
         return db.execute("INSERT INTO rounds (topic, number) VALUES (?, ?)", (topic, number)).lastrowid
 
-    @staticmethod
-    def remove_empty_topics(db):
+    def remove_empty_topics(self, db):
         db.execute("DELETE FROM topics WHERE id NOT IN (SELECT topic FROM rounds)")
+        self.store.closing.forget_gone(db)
 
     def keep_exceptions(self, db, number):
         """Files joined from several verdicts: the most common one is the verdict of the round, the others stay exceptions."""
@@ -641,7 +643,7 @@ class Review:
                     del left[name]
         return bool(left)
 
-    def name_round(self, area, topic, title, names, who, changed, look):
+    def name_round(self, area, topic, title, names, who, changed, look, tasks=()):
         """An agent says which round files belong to. Returns what was done as text.
         Never touches what he judged or sorted by hand."""
         with self.store.lock, self.store.change() as db:
@@ -677,6 +679,8 @@ class Review:
                         db.execute("UPDATE pieces SET round = ? WHERE area = ? AND name = ?", (part, area, name))
                     else:
                         db.execute("INSERT OR REPLACE INTO namings VALUES (?, ?, ?)", (area, name, part))
+                for older in rounds:
+                    self.store.closing.copy_links(db, older, part)
                 unjudged = [older for older in self.outdated(db, topic, part) if self.is_unjudged(db, older)]
                 if there:
                     self.replace_older(db, topic, part)
@@ -688,6 +692,13 @@ class Review:
                     number = db.execute("SELECT number FROM rounds WHERE id = ?", (older,)).fetchone()["number"]
                     text += f" He hasn't judged all of round {number}, and the new one takes its place. Name files that belong together in one call."
             db.execute("INSERT INTO round_notes (round, at, who, changed, look) VALUES (?, ?, ?, ?, ?)", (part, time.time(), who, changed, look))
+            for task in tasks:
+                self.store.closing.link_in(db, task, [part], [], who)
+            linked = [f"#{row['note']}" for row in db.execute("SELECT note FROM links WHERE kind = 'round' AND target = ? ORDER BY note", (part,))]
+            earlier = [f"#{row['note']}" for row in db.execute(
+                "SELECT DISTINCT note FROM links JOIN rounds ON rounds.id = target JOIN notes ON notes.id = note WHERE links.kind = 'round' AND rounds.topic = "
+                "(SELECT topic FROM rounds WHERE id = ?) AND notes.state NOT IN ('done', 'dropped') ORDER BY note", (part,))]
+            text += f" It belongs to {', '.join(linked)}." if linked else " It belongs to no task." + (f" Earlier rounds belong to {', '.join(earlier)}." if earlier else "")
             row = db.execute("SELECT rounds.number, topics.name FROM rounds JOIN topics ON topics.id = topic WHERE rounds.id = ?", (part,)).fetchone()
             return f"{row['name']}, round {row['number']}. {text}"
 

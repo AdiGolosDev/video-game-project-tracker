@@ -117,12 +117,12 @@ class Notes:
         with self.store.change(revision=False) as db:
             return self.change_in(db, number, changes, who)
 
-    def change_in(self, db, number, changes, who):
+    def change_in(self, db, number, changes, who, words=None):
         row = db.execute("SELECT * FROM notes WHERE id = ?", (number,)).fetchone()
         if row is None:
             raise Refused("This entry is gone. Reload the page.")
         before = dict(row)
-        return self.save(db, before, before | self.checked(db, changes, before), who, time.time())[1]
+        return self.save(db, before, before | self.checked(db, changes, before), who, time.time(), words)[1]
 
     def checked(self, db, values, before):
         """Returns the values as they are saved, or refuses."""
@@ -162,12 +162,13 @@ class Notes:
             values["photos"] = json.dumps(names)
         return values
 
-    @staticmethod
-    def save(db, before, after, who, now):
+    def save(self, db, before, after, who, now, words=None):
+        """words: what he wrote, if an agent closes a task or phase for him (see closing.py)."""
         # The last word is his, whichever command asks for it
-        if who.startswith("agent") and (after["kind"] == "milestone" or after["kind"] == "phase" and after["state"] in ("done", "dropped")):
+        closes = bool(words) and after["kind"] in ("task", "phase") and after["state"] == "done"
+        if who.startswith("agent") and not closes and (after["kind"] == "milestone" or after["kind"] == "phase" and after["state"] in ("done", "dropped")):
             raise Refused("Only the user decides this, on the tracker's page.")
-        if who.startswith("agent") and before and before["state"] == "waiting" and after["state"] != "waiting":
+        if who.startswith("agent") and not closes and before and before["state"] == "waiting" and after["state"] != "waiting":
             raise Refused(f"#{before['id']} waits for the user. Only he takes it off his list, with Done or Send back.")
         after = {**after, "changed": now}
         if before is None or after["state"] != before["state"]:
@@ -179,6 +180,11 @@ class Notes:
         after["id"] = number
         line = db.execute("INSERT INTO note_log (at, who, note, before, after) VALUES (?, ?, ?, ?, ?)",
                           (now, who, number, json.dumps(before) if before else None, json.dumps(after))).lastrowid
+        if before and who != "import" and before["kind"] in ("task", "phase"):
+            if after["state"] == "done" and before["state"] != "done":
+                self.store.closing.clean(db, before, line, who, words)
+            elif before["state"] == "done" and after["state"] != "done":
+                self.store.closing.restore(db, number)
         return number, line
 
     def undo(self, number):
@@ -191,6 +197,8 @@ class Notes:
             before = json.loads(line["before"])
             db.execute(f"INSERT OR REPLACE INTO notes ({', '.join(before)}) VALUES ({', '.join('?' * len(before))})", list(before.values()))
             db.execute("UPDATE note_log SET undone = 1 WHERE id = ?", (number,))
+            if json.loads(line["after"])["state"] == "done" and before["state"] != "done":
+                self.store.closing.restore(db, line["note"])
 
     def log(self, number):
         """What happened to one entry, newest first."""

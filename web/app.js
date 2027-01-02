@@ -334,7 +334,7 @@ function showUndo(text, id, url = "/api/undo") {
 
 // ---------- The pages ----------
 
-const notes = makeNotes({ get, post, upload, load, sendWaiting, showError, showUndo, showMessage, topicName, showTopic, showReview });
+const notes = makeNotes({ get, post, upload, load, sendWaiting, showError, showUndo, showMessage, topicName, placeOf, showTopic, showReview, showMarks });
 
 const home = makeHome({ get, notes, showError, showMessage, showReview, showMarks, openPage });
 
@@ -408,6 +408,14 @@ function showMarks() {
 }
 
 const areaOf = id => Object.keys(SECTIONS).find(name => SECTIONS[name].topics.some(topic => topic.id === id));
+
+// Where a round is, as { topic, text }. Undefined if its files are gone
+function placeOf(id) {
+  for (const topic of Object.values(SECTIONS).flatMap(section => section.topics)) {
+    const round = topic.rounds.find(other => other.id === id);
+    if (round) return { topic: topic.id, text: `${topic.name}, round ${round.number}` };
+  }
+}
 
 function topicName(id) {
   return SECTIONS[areaOf(id)]?.topics.find(topic => topic.id === id).name;
@@ -873,6 +881,7 @@ function makeCard(area) {
   more.belongs.onclick = () => showBelongs(round, SECTIONS[area].topics.filter(other => other.id !== topic.id), act);
   more.split.onclick = () => showSplit(round, act);
   more.note.onclick = () => notes.openAdd(topic);
+  more.task.onclick = () => notes.showTasks(round.id, `${topic.name}, round ${round.number}`);
   if (area !== "art") more.main.textContent = "Use this file as the main one";
 
   function drawStrip() {
@@ -986,7 +995,7 @@ function makeCard(area) {
     drawHint();
     drawAgent();
     drawLast();
-    notes.fillTopic(find(".topic-notes"), topic.id);
+    notes.fillTopic(find(".topic-notes"), topic.id, topic.rounds.map(other => other.id));
 
     const onlyUsed = name ? used(item) : round.pieces.every(used);
     find(".scope").hidden = round.pieces.length < 2;

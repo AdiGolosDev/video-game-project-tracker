@@ -12,6 +12,7 @@ import threading
 import time
 
 import agents
+import closing
 import library
 import marks
 import notes
@@ -65,14 +66,16 @@ class Store:
         self.review = review.Review(self)
         self.notes = notes.Notes(self)
         self.marks = marks.Marks(self)
+        self.closing = closing.Closing(self)
         self.timeline = timeline.Timeline(self)
         with self.open() as db:
             db.execute("PRAGMA journal_mode = WAL")
-            db.executescript(TABLES + review.TABLES + notes.TABLES + marks.TABLES + agents.TABLES)
+            db.executescript(TABLES + review.TABLES + notes.TABLES + marks.TABLES + agents.TABLES + closing.TABLES)
             db.execute("BEGIN IMMEDIATE")
             for table, column in (*agents.NEW_COLUMNS, *marks.NEW_COLUMNS):  # Since the first version
                 if column.split()[0] not in [row["name"] for row in db.execute(f"PRAGMA table_info({table})")]:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+            self.closing.catch_up(db)
             db.execute("COMMIT")
             db.execute("BEGIN")
             old = any(True for _ in self.review.not_adopted(db))
@@ -104,11 +107,15 @@ class Store:
                     # In the same transaction as the change: if only the answer gets lost, a retry changes nothing
                     db.execute("INSERT OR IGNORE INTO agent_calls VALUES (?, ?, ?)", (self.call, time.time(), "This was done before."))
                 if revision:
-                    self.set_meta(db, "revision", secrets.token_hex(8))
+                    self.changed(db)
                 db.execute("COMMIT" if keep else "ROLLBACK")
             except BaseException:
                 db.execute("ROLLBACK")
                 raise
+
+    def changed(self, db):
+        """Something in the review lists changed, so they have to be made again."""
+        self.set_meta(db, "revision", secrets.token_hex(8))
 
     @staticmethod
     def get_meta(db, key, default=None):
@@ -249,7 +256,7 @@ class Store:
                 if not (folder / picture.name).exists():
                     shutil.copy2(picture, folder / picture.name)
         with self.open() as db:
-            db.executescript(TABLES + review.TABLES + notes.TABLES + marks.TABLES + agents.TABLES)
+            db.executescript(TABLES + review.TABLES + notes.TABLES + marks.TABLES + agents.TABLES + closing.TABLES)
         with self.change() as db:  # A new revision makes the running server read everything again
             self.review.adopt(db)
         return before

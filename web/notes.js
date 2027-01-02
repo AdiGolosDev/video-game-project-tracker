@@ -1,6 +1,6 @@
 // The tasks and ideas pages, the "+" dialog, the edit dialog and the notes of a review card. Used by app.js,
 // which does the loading and the requests. New notes go through outbox.js. home.js uses the small helpers too.
-import { day } from "/dialogs.js";
+import { day, openSheet } from "/dialogs.js";
 import { addNote, dropNote, waitingNotes } from "/outbox.js";
 
 const $ = selector => document.querySelector(selector);
@@ -153,18 +153,46 @@ function makePhotos(root, photos, say, changed) {
 const release = photos => { for (const photo of photos) if (photo.blob) URL.revokeObjectURL(photo.address); };
 
 // tools: what app.js does for the pages
-export function makeNotes({ get, post, upload, load, sendWaiting, showError, showUndo, showMessage, topicName, showTopic, showReview }) {
+export function makeNotes({ get, post, upload, load, sendWaiting, showError, showUndo, showMessage, topicName, placeOf, showTopic, showReview, showMarks }) {
   let notes = [];
   let areas = [];
+  let belongs = {}; // note id -> what belongs to it, and how it was closed
   const cards = new Map(); // note id -> card
   const titleOf = id => notes.find(note => note.id === id)?.title;
 
   async function change(note, changes, after) {
+    const { unseen = [], cleans = [0, 0] } = belongs[note.id] ?? {};
+    const closes = changes.state === "done" && note.state !== "done";
+    if (closes && unseen.length && !confirm(`You haven't judged this yet:\n${unseen.map(text => `- ${text}`).join("\n")}\n\nClose “${note.title}” anyway? You can open it again later.`)) return;
     const { id } = await post("/api/note/change", { number: note.id, changes });
     after?.();
     showError("");
-    showUndo(`${whatHappened(note, changes)}: ${changes.title ?? note.title}`, id, "/api/note/undo");
+    const cleaned = closes ? [cleans[0] && `${cleans[0]} ${cleans[0] === 1 ? "round" : "rounds"} put aside`, cleans[1] && `${cleans[1]} ${cleans[1] === 1 ? "mark" : "marks"} closed`].filter(Boolean) : [];
+    showUndo([`${whatHappened(note, changes)}: ${changes.title ?? note.title}`, ...cleaned].join(" · "), id, "/api/note/undo");
     await load();
+  }
+
+  /** Opens a task or phase again, with everything its closing changed. */
+  async function reopen(id) {
+    try {
+      await post("/api/note/reopen", { number: id });
+      showError("");
+      showMessage(`Open again: ${titleOf(id)}`);
+    } catch (problem) {
+      showError(`Not saved: ${problem.message}`);
+    }
+    await load();
+  }
+
+  // What an agent says he wrote, and what he hadn't judged. Null if he closed it himself without anything left
+  function closedText(id) {
+    const closed = belongs[id]?.closed;
+    if (!closed) return null;
+    const place = closed.place?.replace(/^his /, "your ").replace("what he wrote", "what you wrote");
+    return [
+      closed.words && `${closed.who[0].toUpperCase()}${closed.who.slice(1)} closed this and says you wrote: “${closed.words}” (${place ? `found in ${place}` : "not found in the tracker"})`,
+      closed.unseen.length && `Not judged when it closed: ${closed.unseen.join("; ")}`,
+    ].filter(Boolean).join("\n") || null;
   }
 
   // ---------- One entry ----------
@@ -252,6 +280,7 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
       if (RANK.includes(place)) return [to("Start", { state: "doing" }), to("Done", { state: "done" })];
       if (place === "proposed") return [to("Yes", { state: "open" }), to("Make it a task", { kind: "task" }), to("No", { state: "dropped" })];
       if (place === "open") return [to("Make it a task", { kind: "task" }), to("Drop", { state: "dropped" })];
+      if (place === "done" && kind === "task") return [button("Open again", () => reopen(note.id))];
       if (place === "dropped") return [to("Bring back", { state: kind === "task" ? "todo" : "open" })];
       return [];
     }
@@ -276,8 +305,9 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
       text.hidden = !note.text;
       need.textContent = note.need ?? "";
       need.hidden = place !== "waiting" || !note.need;
-      said.textContent = note.answer ? `${["task", "phase"].includes(note.kind) ? "You said" : "Answer"}: ${note.answer}` : "";
-      said.hidden = !note.answer;
+      const answer = note.answer && `${["task", "phase"].includes(note.kind) ? "You said" : "Answer"}: ${note.answer}`;
+      said.textContent = [answer, place === "done" && closedText(note.id)].filter(Boolean).join("\n");
+      said.hidden = !said.textContent;
       const wanted = `${place} ${note.kind}`;
       if (shown !== wanted) {
         shown = wanted;
@@ -483,8 +513,9 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
   }
 
   // The open notes about one review topic, for its card
-  function fillTopic(box, topic) {
-    const about = notes.filter(note => note.topic === topic && isOpen(note)).sort(byPriority);
+  function fillTopic(box, topic, rounds) {
+    const madeFor = note => belongs[note.id]?.rounds.some(round => rounds.includes(round)) && !["done", "dropped"].includes(note.state);
+    const about = notes.filter(note => note.topic === topic && isOpen(note) || madeFor(note)).sort(byPriority);
     const known = new Map([...box.children].map(link => [link.dataset.id, link]));
     arrange(box, about.map(note => {
       let link = known.get(String(note.id));
@@ -496,6 +527,32 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
       return link;
     }));
     box.hidden = !about.length;
+  }
+
+  /** Says which open task or phase a round was made for. */
+  function showTasks(round, name) {
+    const body = element("div", "", "choices");
+    openSheet(`What was ${name} made for?`).append(body);
+    const draw = () => {
+      const open = notes.filter(note => ["task", "phase"].includes(note.kind) && !["done", "dropped"].includes(note.state)).sort((a, b) => (a.kind === "phase") - (b.kind === "phase") || byPriority(a, b));
+      body.replaceChildren(...open.length ? open.map(note => {
+        const linked = belongs[note.id]?.rounds.includes(round) ?? false;
+        const row = button(note.title, async () => {
+          row.disabled = true;
+          try {
+            await post(linked ? "/api/unlink" : "/api/link", linked ? { note: note.id, kind: "round", target: round } : { note: note.id, rounds: [round] });
+            await load();
+            draw();
+          } catch (problem) {
+            row.disabled = false;
+            showError(`Not saved: ${problem.message}`);
+          }
+        });
+        row.setAttribute("aria-pressed", linked);
+        return row;
+      }) : [element("p", "There is no open task.")]);
+    };
+    draw();
   }
 
   // ---------- The "+" dialog ----------
@@ -694,6 +751,37 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
       showTopic(note.topic);
     };
 
+    const closed = find(".closed");
+    const told = note.state === "done" && ["task", "phase"].includes(note.kind) ? closedText(note.id) : null;
+    closed.hidden = note.state !== "done" || !belongs[note.id]?.closed;
+    closed.replaceChildren(...told ? [element("p", told)] : [], button("Open again", () => {
+      if (!mayClose()) return;
+      edit.close();
+      reopen(note.id);
+    }));
+    function drawBelongs() {
+      const { rounds = [], marks = [] } = belongs[note.id] ?? {};
+      const row = (label, open, kind, target) => {
+        const line = element("div", "", "row");
+        line.append(button(label, () => { if (mayClose()) { edit.close(); open(); } }, "grow"), button("Remove", async () => {
+          try {
+            await post("/api/unlink", { note: note.id, kind, target });
+            await load();
+            drawBelongs();
+          } catch (problem) {
+            showProblem(edit, `Not saved: ${problem.message}`);
+          }
+        }));
+        return line;
+      };
+      const known = rounds.map(id => [id, placeOf(id)]).filter(([, place]) => place);
+      const box = find(".belongs");
+      box.hidden = !known.length && !marks.length;
+      box.replaceChildren(element("h3", "Belongs to it"), ...known.map(([id, { topic, text }]) => row(text, () => showTopic(topic), "round", id)),
+        ...marks.map(id => row(`Mark ${id}`, () => showMarks(), "mark", id)));
+    }
+    drawBelongs();
+
     const history = find("details");
     history.ontoggle = async () => {
       if (!history.open) return;
@@ -737,12 +825,15 @@ export function makeNotes({ get, post, upload, load, sendWaiting, showError, sho
     // The newest data from the server
     set(all) {
       notes = all.notes;
+      belongs = all.belongs;
       areas = all.areas;
     },
     draw,
     waiting,
     change,
     fillTopic,
+    showTasks,
+    reopen,
     openAdd,
     openNote,
   };

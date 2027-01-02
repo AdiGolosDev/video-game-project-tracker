@@ -19,6 +19,7 @@ import struct
 import time
 import zlib
 
+from closing import Closing
 from review import Refused
 
 MOST_MARKS = 30  # On one version of a picture
@@ -310,18 +311,22 @@ class Marks:
         logs = {}
         for row in db.execute("SELECT * FROM mark_log WHERE NOT undone ORDER BY id"):
             logs.setdefault(row["mark"], []).append({key: row[key] for key in ("id", "at", "who", "kind", "words", "name", "version", "frame", "content")})
+        for mark, line in Closing.closed_marks(db).items():
+            if not Marks.is_closed(logs.setdefault(mark, [])):
+                logs[mark].append(line)
         return logs
 
     @staticmethod
     def is_closed(log):
-        return any(line["kind"] == "fixed" for line in log)
+        return any(line["kind"] in ("fixed", "closed") for line in log)
 
     def get(self, db, number):
         row = db.execute("SELECT * FROM marks WHERE id = ? AND entry IS NOT NULL", (number,)).fetchone()
         if row is None:
             raise Refused(f"There is no mark {number}.")
-        if self.is_closed(self.logs(db).get(row["id"], [])):
-            raise Refused(f"The user says mark {number} is fixed already.")
+        log = self.logs(db).get(row["id"], [])
+        if self.is_closed(log):
+            raise Refused(f"Mark {number} is closed already, {log[-1]['words']}." if log[-1]["kind"] == "closed" else f"The user says mark {number} is fixed already.")
         return row
 
     def judge(self, mark, verdict, words="", name=None, version=None, frame=None):
