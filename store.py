@@ -70,7 +70,7 @@ class Store:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(TABLES + review.TABLES + notes.TABLES + marks.TABLES + agents.TABLES)
             db.execute("BEGIN IMMEDIATE")
-            for table, column in agents.NEW_COLUMNS:  # Since the first version
+            for table, column in (*agents.NEW_COLUMNS, *marks.NEW_COLUMNS):  # Since the first version
                 if column.split()[0] not in [row["name"] for row in db.execute(f"PRAGMA table_info({table})")]:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
             db.execute("COMMIT")

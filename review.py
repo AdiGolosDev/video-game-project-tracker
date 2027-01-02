@@ -266,6 +266,7 @@ class Review:
             previews = [path for path in files if path.suffix.lower() in library.PREVIEW_TYPES]
             best = min(previews, key=lambda path: library.PREVIEW_TYPES.index(path.suffix.lower()), default=None)
             item["preview"] = address(best) if best else None
+            item["file"] = best.name if best else None
         elif area == "music":
             item["preview"] = address(files[0])
             key = library.small_id(files[0].relative_to(self.store.files).as_posix(), current[files[0].name])

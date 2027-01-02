@@ -8,6 +8,7 @@ His browser also makes the pictures for the agents: it shows what he saw, and th
 
 import base64
 import binascii
+import hashlib
 import json
 import re
 import secrets
@@ -48,6 +49,8 @@ CREATE TABLE IF NOT EXISTS mark_pictures (
     name TEXT NOT NULL, version TEXT NOT NULL, frame INTEGER NOT NULL, picture TEXT NOT NULL, PRIMARY KEY (name, version, frame)
 );
 """
+# content: what is in the picture he looked at. An older version must still be able to write these tables
+NEW_COLUMNS = (("marks", "content TEXT"), ("mark_log", "content TEXT"))
 
 
 def clean_png(data):
@@ -94,14 +97,41 @@ class Marks:
         self.store = store
         self.folder = store.data / "marks"
         self.folder.mkdir(mode=0o700, exist_ok=True)
+        self.contents = {}  # (file, signature) -> what is in it, so a file is only read once
+
+    def content_of(self, item):
+        """Tells pictures apart by what is in them: saved again, copied or with a new .aseprite beside it, it is still the same one."""
+        path = next((path for path in item["_"]["paths"] if path.name == item["file"]), None)
+        if path is None:
+            return item["token"]
+        key = (str(path), item["_"]["files"][path.name])
+        if key not in self.contents:
+            try:
+                with path.open("rb") as file:
+                    self.contents[key] = hashlib.file_digest(file, "sha256").hexdigest()
+            except FileNotFoundError:  # Just being replaced by a sync
+                return item["token"]
+        return self.contents[key]
+
+    def is_same(self, mark, item):
+        """Is this the picture he drew on?"""
+        if mark["version"] == item["token"]:
+            return True
+        return mark["content"] is not None and item["name"] == mark["name"] and self.content_of(item) == mark["content"]
 
     def for_page(self):
         """All drafts, and what he sent about the versions that are shown now."""
-        shown = {(item["name"], item["token"]) for topic in self.store.review.lists()["art"] for part in topic["rounds"] for item in part["pieces"]}
+        shown = {}
+        for _, _, item in self.items():
+            shown.setdefault(item["name"], []).append(item)
         with self.store.open() as db:
             closed = {mark for mark, log in self.logs(db).items() if self.is_closed(log)}
-            return [self.visible(row) | {"closed": row["id"] in closed} for row in db.execute("SELECT * FROM marks ORDER BY number")
-                    if row["entry"] is None or (row["name"], row["version"]) in shown]
+            found = []
+            for row in db.execute("SELECT * FROM marks ORDER BY number"):
+                same = next((item for item in shown.get(row["name"], ()) if self.is_same(row, item)), None)
+                if same or row["entry"] is None:  # The page knows a picture by the fingerprint of today
+                    found.append(self.visible(row) | {"closed": row["id"] in closed, **({"version": same["token"]} if same else {})})
+            return found
 
     @staticmethod
     def visible(row):
@@ -127,6 +157,8 @@ class Marks:
         for x, y in points:
             whole_number(x, 0, width)
             whole_number(y, 0, height)
+        seen = next((item for _, _, item in self.items() if item["name"] == name and item["token"] == version), None)
+        content = self.content_of(seen) if seen else None
         with self.store.change(revision=False) as db:
             known = db.execute("SELECT * FROM marks WHERE key = ?", (key,)).fetchone()
             if known:
@@ -142,9 +174,9 @@ class Marks:
                 raise Refused(f"At most {MOST_MARKS} marks fit on a picture." if len(numbers) >= MOST_MARKS else "Send some of your marks first.")
             if number in numbers:
                 number = max(numbers) + 1
-            db.execute("INSERT INTO marks (key, name, version, number, file, width, height, frame, frames, points, words, at) "
-                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                       (key, name, version, number, file, width, height, frame, frames, json.dumps(points), words, time.time()))
+            db.execute("INSERT INTO marks (key, name, version, number, file, width, height, frame, frames, points, words, at, content) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (key, name, version, number, file, width, height, frame, frames, json.dumps(points), words, time.time(), content))
             return number
 
     def remove(self, key):
@@ -224,7 +256,7 @@ class Marks:
         """{mark: [what happened, oldest first]}"""
         logs = {}
         for row in db.execute("SELECT * FROM mark_log WHERE NOT undone ORDER BY id"):
-            logs.setdefault(row["mark"], []).append({key: row[key] for key in ("id", "at", "who", "kind", "words", "name", "version", "frame")})
+            logs.setdefault(row["mark"], []).append({key: row[key] for key in ("id", "at", "who", "kind", "words", "name", "version", "frame", "content")})
         return logs
 
     @staticmethod
@@ -247,10 +279,12 @@ class Marks:
             raise Refused("This can't be saved.")
         if frame is not None:
             whole_number(frame, 0, 100_000)
+        seen = next((item for _, _, item in self.items() if item["name"] == name and item["token"] == version), None)
+        content = self.content_of(seen) if seen else None
         with self.store.change(revision=False) as db:
             self.get(db, whole_number(mark, 1, 2**53))
-            return db.execute("INSERT INTO mark_log (mark, at, who, kind, words, name, version, frame) VALUES (?, ?, 'user', ?, ?, ?, ?, ?)",
-                              (mark, time.time(), verdict, words.strip(), name, version, frame)).lastrowid
+            return db.execute("INSERT INTO mark_log (mark, at, who, kind, words, name, version, frame, content) VALUES (?, ?, 'user', ?, ?, ?, ?, ?, ?)",
+                              (mark, time.time(), verdict, words.strip(), name, version, frame, content)).lastrowid
 
     def undo(self, number):
         with self.store.change(revision=False) as db:
@@ -275,7 +309,11 @@ class Marks:
         same: the same place can be shown. Otherwise only the whole picture is honest."""
         judged = [line for line in log if line["kind"] == "wrong"]
         since = judged[-1]["id"] if judged else 0
-        seen = {mark["version"], *(line["version"] for line in judged)}
+
+        def is_new(item):
+            return not self.is_same(mark, item) and not any(
+                line["version"] == item["token"] or line["content"] and line["content"] == self.content_of(item) for line in judged)
+
         said = next((line for line in reversed(log) if line["kind"] == "fix" and line["id"] > since), None)
         found, frame = None, None
         if said and said["name"]:
@@ -286,11 +324,11 @@ class Marks:
             found, frame = max(named, key=lambda item: item["changed"]), said["frame"]
         else:
             there = [item for _, _, item in items if item["name"] == mark["name"]]
-            if there and not any(item["token"] in seen for item in there):
+            if there and all(is_new(item) for item in there):
                 found = max(there, key=lambda item: item["changed"])  # The same file, reworked
             elif newer := next((part for topic, part, _ in items if topic["id"] == topics.get(mark["name"], {}).get("topic")
                                 and part["number"] > topics[mark["name"]]["number"]), None):
-                pieces = [item for item in newer["pieces"] if item["token"] not in seen]
+                pieces = [item for item in newer["pieces"] if is_new(item)]
                 found = next((item for item in pieces if without_round(item["name"]) == without_round(mark["name"])), None) \
                     or next((item for item in pieces if item["name"] == newer["main"]), None)
         if found is None:
@@ -315,7 +353,7 @@ class Marks:
             closed = self.is_closed(log)
             result.append({**dict(row), "points": json.loads(row["points"]), "whole": wholes.get((row["name"], row["version"], row["frame"])),
                            "round": place["number"], "topic": place["topic"], "title": place["title"], "log": log, "open": not closed,
-                           "current": any(item["name"] == row["name"] and item["token"] == row["version"] for _, _, item in items),
+                           "current": any(item["name"] == row["name"] and self.is_same(row, item) for _, _, item in items),
                            "answer": None if closed else self.answer_of(row, log, items, topics)})
         return result
 
