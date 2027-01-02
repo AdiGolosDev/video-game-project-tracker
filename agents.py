@@ -154,21 +154,28 @@ def make_parser(roles):
     return parser
 
 
-OPTIONS = ("--role", "--key", "--since", "--text", "--area", "--topic", "--priority", "--changed", "--look", "--kind", "--did", "--next", "--brief",
-           "--milestone", "--after", "--problems", "--test", "--phase", "--file", "--frame", "--from", "--ok", "--round")
-FLAGS = ("--files", "--new-topic", "--nothing-to-judge", "--nothing-to-test", "--all", "--anyway", "--task", "--marks")
+def options_of(parser, command):
+    """{"--file": True} for one command. True: one value follows."""
+    commands = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction)).choices
+    return {name: action.nargs is None for action in commands[command]._actions for name in action.option_strings} if command in commands else {}
 
 
-def keep_dashes(words):
-    """Texts may start with a dash ("- wings wider"). argparse would take them for options."""
-    result, rest = [], iter(words)
+def keep_dashes(words, known):
+    """Texts may start with a dash ("- wings wider"). argparse would take them for options. What looks like an option and
+    is none for this command is refused, or a typo would stand in front of the user as text."""
+    result, rest = words[:1], iter(words[1:])
     for word in rest:
-        if word in OPTIONS:
+        name = word.partition("=")[0]
+        if word in known and known[word]:
             value = next(rest, None)
             result.append(word if value is None else f"{word}={value}")
+        elif name in known:
+            result.append(word)
+        elif re.fullmatch(r"--[A-Za-z][\w-]*", name):
+            right = [option for option in known if option != "--key"]
+            raise Refused(f"tracker {words[0]} has no option {name}. It knows: {', '.join(right)}. Try: tracker help" if right else f"tracker {words[0]} has no options. Try: tracker help")
         else:
-            known = word.partition("=")[0] in (*OPTIONS, *FLAGS)
-            result.append(f" {word}" if word.startswith("-") and not known else word)
+            result.append(f" {word}" if word.startswith("-") else word)
     return result
 
 
@@ -215,10 +222,11 @@ class Agents:
 
     def run(self, words):
         """Runs one command and returns its text."""
-        words = ["help"] if not words or words[0] in ("--help", "-h") else keep_dashes(words)
+        words = list(words) if words and words[0] not in ("--help", "-h") else ["help"]
         if words[0] in ONLY_HIM:
             raise Refused(f"Only the user can do this, on the tracker's page: {words[0]}. What you can do: tracker help")
-        options = make_parser(self.roles).parse_args(words)
+        parser = make_parser(self.roles)
+        options = parser.parse_args(keep_dashes(words, options_of(parser, words[0])))
         if options.command == "hello":
             return "ok"
         if options.command == "help":

@@ -1005,6 +1005,24 @@ class AgentTest(TrackerTest):
         self.tracker("report", "--did", "-a", "--next", "--b", "--role", "art")
         self.assertIn('did "-a", next "--b"', self.tracker("show", "reports"))
 
+    def test_unknown_options_are_refused(self):
+        """A typo must never become a text that the user reads."""
+        before = self.store.notes.all()
+        for words, wrong in (
+            (["add", "task", "x", "--role", "art", "--texts", "a b"], "--texts"), (["add", "task", "--titel=a dragon", "--role", "art"], "--titel"),
+            (["start", "1", "--task", "2", "--role", "art"], "--task"), (["hand", "1", "--need", "look at it", "--role", "art"], "--need"),
+            (["done", "1", "--okay", "yes, do that", "--role", "art"], "--okay"), (["fix", "1", "--changed", "the left wing", "--role", "art"], "--changed"),
+            (["round", "slime", "--file", "slime", "--changed", "a new wing", "--role", "art"], "--file"), (["link", "1", "--mark", "2", "--role", "art"], "--mark"),
+            (["report", "--done", "the wing", "--next", "the tail", "--role", "art"], "--done"), (["brief", "--roles", "art"], "--roles"), (["news", "--since", "x"], "--since"),
+            (["show", "said", "--from", "2026-12-31"], "--from"), (["marks", "slime", "--open"], "--open"), (["fix", "1", "--help"], "--help")):
+            answer = self.tracker(*words, works=False)
+            self.assertIn(f"tracker {words[0]} has no option {wrong}. It knows: --", answer)
+            self.assertNotIn("--key", answer)
+        self.assertEqual(self.store.notes.all(), before)
+        self.assertIn("It knows: --file, --frame, --from, --task, --role.", self.tracker("fix", "1", "--changed", "x y", "--role", "art", works=False))
+        number = self.number(self.tracker("add", "task", "-- and then?", "--role", "art", "--text", "--wider wings"))  # Still texts
+        self.assertEqual([(note["title"], note["text"]) for note in self.store.notes.all() if str(note["id"]) == number], [("-- and then?", "--wider wings")])
+
     def test_a_lost_answer_never_does_it_twice(self):
         task = self.number(self.tracker("add", "task", "Once", "--role", "art"))
         put(self.game / "art/draft/enemies/rock.png")
