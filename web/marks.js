@@ -1,6 +1,8 @@
-// Marks: spots he draws on a picture. This file keeps them, draws them and makes the pictures for the agents.
-// large.js is the view he draws in. A mark is saved like typed text: first on this device, then on the server.
+// Marks: spots he draws on a picture, or parts of a song. This file keeps them, draws them and makes the pictures for the agents.
+// large.js and part.js are the views he marks in. A mark is saved like typed text: first on this device, then on the server.
 import { openGif } from "/gif.js";
+import { openSong } from "/player.js";
+import { asText as soundAsText, pictureOf, wavOf } from "/sound.js";
 
 const SAVE_MS = 500;
 const SEND_MS = 60000; // Pictures take longer than text
@@ -159,17 +161,17 @@ export function tidyPoints(points, width, height) {
 
 // ---------- Keeping them ----------
 
-// post(url, data, patience). pieceOf(name): the file as it is now. changed(): draw again.
+// post(url, data, patience). pieceOf(area, name): the file as it is now. changed(): draw again.
 export function makeMarks({ post, pieceOf, showError, changed }) {
   let known = []; // From the server
   const pending = new Map(); // key -> a mark this device has and the server doesn't yet. removed: to be taken away
-  const pictures = new Map(); // key -> { spot, whole } to send
+  const pictures = new Map(); // key -> makes { spot, whole } or { spot, sound } to send
   let working = Promise.resolve(); // One after another, so nothing overtakes
 
   const all = () => [...known.filter(mark => !pending.has(mark.key)), ...[...pending.values()].filter(mark => !mark.removed)]
     .sort((a, b) => a.number - b.number);
   const of = item => all().filter(mark => mark.name === item.name && mark.version === item.token);
-  const unsent = names => all().filter(mark => !mark.sent && names.includes(mark.name));
+  const unsent = (area, names) => all().filter(mark => !mark.sent && mark.area === area && names.includes(mark.name));
 
   function keep(mark) {
     const { timer, refused, busy, ...plain } = mark;
@@ -206,8 +208,8 @@ export function makeMarks({ post, pieceOf, showError, changed }) {
             await post("/api/mark/remove", { key: mark.key });
             known = known.filter(other => other.key !== mark.key);
           } else {
-            const { key, name, version, file, width, height, frame, frames, points, words, number } = mark;
-            const { id } = await post("/api/mark", { key, name, version, file, width, height, frame, frames, points, words, number });
+            const { key, area, name, version, file, width, height, frame, frames, points, words, number } = mark;
+            const { id } = await post("/api/mark", { key, area, name, version, file, width, height, frame, frames, points, words, number });
             const saved = { ...mark, number: id };
             known = [...known.filter(other => other.key !== key), saved];
             if (id !== number && pending.get(key) !== mark) Object.assign(pending.get(key), { number: id });
@@ -237,15 +239,25 @@ export function makeMarks({ post, pieceOf, showError, changed }) {
       pictures.delete(key);
       return;
     }
-    await post("/api/mark/pictures", { key, ...ready }, SEND_MS);
+    const made = await ready();
+    if (pictures.get(key) !== ready) return sendPictures(key); // He changed it meanwhile
+    await post("/api/mark/pictures", { key, ...made }, SEND_MS);
     if (pictures.get(key) === ready) pictures.delete(key);
-    if (ready.spot) mark.pictured = true;
+    if (made.spot) mark.pictured = true;
   }
 
-  // Makes the pictures of a mark out of the frame that is shown right now
+  // Makes the pictures of a mark out of the frame that is shown right now, or the sound of a part out of its song
   function picture(mark, source) {
+    if (mark.area === "music") {
+      const [from, to] = mark.points.map(([time]) => time / 1000);
+      pictures.set(mark.key, async () => ({
+        spot: asText(pictureOf(source, { from, to, number: mark.number })), sound: await soundAsText(wavOf(source, from, to)),
+      }));
+      return;
+    }
     const same = all().filter(other => other.name === mark.name && other.version === mark.version && other.frame === mark.frame);
-    pictures.set(mark.key, { spot: asText(drawSpot(source, mark)), whole: asText(drawWhole(source, same)) });
+    const made = { spot: asText(drawSpot(source, mark)), whole: asText(drawWhole(source, same)) };
+    pictures.set(mark.key, () => made);
   }
 
   return {
@@ -264,13 +276,13 @@ export function makeMarks({ post, pieceOf, showError, changed }) {
     adopt() {
       for (const name of Object.keys(localStorage)) {
         if (!name.startsWith("mark/")) continue;
-        const mark = JSON.parse(localStorage.getItem(name));
+        const mark = { area: "art", ...JSON.parse(localStorage.getItem(name)) };
         if (!pending.has(mark.key)) put(mark, 0);
       }
     },
     // A new mark, drawn on this canvas
     add(mark, source) {
-      const entry = { ...mark, number: Math.max(0, ...of({ name: mark.name, token: mark.version }).map(other => other.number)) + 1, sent: false, pictured: false };
+      const entry = { area: "art", ...mark, number: Math.max(0, ...of({ name: mark.name, token: mark.version }).map(other => other.number)) + 1, sent: false, pictured: false };
       pending.set(entry.key, entry);
       picture(entry, source);
       put(entry, 0);
@@ -280,28 +292,41 @@ export function makeMarks({ post, pieceOf, showError, changed }) {
       const mark = all().find(other => other.key === key);
       if (mark && !mark.sent && mark.words !== words) put({ ...mark, words });
     },
+    // Another part of the song
+    reshape(key, points, buffer) {
+      const mark = all().find(other => other.key === key);
+      if (!mark || mark.sent) return;
+      const fresh = { ...mark, points, pictured: false };
+      picture(fresh, buffer);
+      put(fresh);
+    },
     // source: the canvas with this frame, to draw the whole picture again without the mark
     remove(key, source) {
       const mark = all().find(other => other.key === key);
       if (!mark || mark.sent) return;
       pictures.delete(key);
       put({ ...mark, removed: true }, 0);
+      if (mark.area === "music") return;
       const other = of({ name: mark.name, token: mark.version }).find(other => other.frame === mark.frame);
       if (!other) return;
       const same = of({ name: mark.name, token: mark.version }).filter(left => left.frame === mark.frame);
-      pictures.set(other.key, { ...pictures.get(other.key), whole: asText(drawWhole(source, same)) });
+      const before = pictures.get(other.key);
+      const whole = asText(drawWhole(source, same));
+      pictures.set(other.key, () => ({ ...before?.(), whole }));
       working = working.then(() => sendPictures(other.key)).catch(() => {});
     },
     // Before he sends them: everything must have arrived. Returns their keys.
-    async ready(names) {
-      for (const mark of [...pending.values()]) if (names.includes(mark.name)) await send(mark);
+    async ready(area, names) {
+      for (const mark of [...pending.values()]) if (mark.area === area && names.includes(mark.name)) await send(mark);
       await working;
-      const mine = unsent(names);
+      const mine = unsent(area, names);
       for (const mark of mine) {
         if (mark.pictured && !pictures.has(mark.key)) continue;
         // The page was closed before its pictures were sent. They can only be made from the same version
-        const piece = pieceOf(mark.name);
-        if (!pictures.has(mark.key) && piece?.token === mark.version && piece.preview) {
+        const piece = pieceOf(area, mark.name);
+        if (!pictures.has(mark.key) && piece?.token === mark.version && piece.preview && area === "music") {
+          picture(mark, await openSong({ source: piece.preview, small: piece.small }));
+        } else if (!pictures.has(mark.key) && piece?.token === mark.version && piece.preview) {
           const opened = await openPicture(piece.preview);
           const canvas = canvasOf(opened.width, opened.height);
           opened.draw(canvas.getContext("2d"), Math.max(0, mark.frame - 1));

@@ -20,7 +20,7 @@ import connection
 import sync
 
 SETTINGS = sync.SETTINGS
-PICTURE = re.compile(r"\{PICTURE ([0-9a-f]{32}) ([a-z0-9-]{1,100}\.png)\}")
+PICTURE = re.compile(r"\{PICTURE ([0-9a-f]{32}) ([a-z0-9-]{1,100}\.(?:png|wav))\}")
 AT_ONCE = 3  # Pictures asked for in one go, so a slow connection doesn't run into the time limit
 KEPT_DAYS = 14  # Cut-outs that nobody asked for again are deleted. The server still has them
 WRITING = ("add", "start", "hand", "done", "fix", "round", "report")
@@ -123,18 +123,21 @@ def with_pictures(settings, text):
     """Saves the pictures the text is about, and writes their paths into it."""
     folder = settings["marks"]
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for file in folder.glob("*.png"):
+    for file in folder.iterdir():
         if time.time() - file.stat().st_mtime > KEPT_DAYS * 86400:
             file.unlink(missing_ok=True)
     # The start of the id tells a picture from an older one of the same spot
-    files = {number: folder / f"{name.removesuffix('.png')}-{number[:8]}.png" for number, name in PICTURE.findall(text)}
+    files = {number: folder / f"{name[:-4]}-{number[:8]}{name[-4:]}" for number, name in PICTURE.findall(text)}
     for file in files.values():
         if file.exists():
             file.touch()
     missing = [number for number, file in files.items() if not file.exists()]
     with contextlib.suppress(Refused, connection.Unreachable, subprocess.TimeoutExpired):  # His words count more than the pictures
-        for start in range(0, len(missing), AT_ONCE):
-            for number, content in json.loads(ask(settings, ["pictures", *missing[start:start + AT_ONCE]])).items():
+        groups = [[number] for number in missing if files[number].suffix == ".wav"]  # Sounds are big
+        pictures = [number for number in missing if files[number].suffix != ".wav"]
+        groups += [pictures[start:start + AT_ONCE] for start in range(0, len(pictures), AT_ONCE)]
+        for group in groups:
+            for number, content in json.loads(ask(settings, ["pictures", *group])).items():
                 if number in files:
                     temporary = files[number].with_suffix(".tmp")
                     temporary.write_bytes(base64.b64decode(content))

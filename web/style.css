@@ -156,9 +156,9 @@ textarea { width: 100%; min-height: 76px; padding: 8px 10px; resize: vertical; b
 #mark { flex: none; }
 #mark[aria-pressed=true] { background: var(--mark); color: #000; font-weight: 600; }
 #mark-list { display: flex; gap: 6px; min-width: 0; overflow-x: auto; }
-#mark-list button { flex: none; min-width: 32px; padding-inline: 6px; border-radius: 99px; }
-#mark-list .unsent-mark { border-color: var(--mark); }
-#mark-list [aria-pressed=true] { background: var(--mark); color: #000; font-weight: 600; }
+#mark-list button, #part-list button { flex: none; min-width: 32px; padding-inline: 6px; border-radius: 99px; }
+#mark-list .unsent-mark, #part-list .unsent-mark { border-color: var(--mark); }
+#mark-list [aria-pressed=true], #part-list [aria-pressed=true] { background: var(--mark); color: #000; font-weight: 600; }
 .side { position: absolute; top: calc(50% - 40px); width: 48px; height: 80px; font-size: 24px; }
 #previous { left: 10px; }
 #next { right: 10px; }
@@ -270,6 +270,23 @@ dialog .problem { margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; b
 .seen [aria-pressed=false] img { max-height: 120px; }
 .seen a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); font-size: 13px; }
 .place { display: contents; }
+#part { width: min(900px, calc(100vw - 24px)); max-height: 92vh; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: inherit; }
+#part::backdrop { background: rgb(0 0 0 / .6); }
+#part .head { display: flex; justify-content: space-between; align-items: start; gap: 12px; margin-bottom: 12px; }
+#part h2, #part p { margin: 0; }
+#part-body:not([hidden]), #part-chosen:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+#part canvas { display: block; width: 100%; border-radius: 8px; background: var(--page); cursor: crosshair; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+/* A finger that goes up or down still scrolls */
+#part-whole { height: 130px; touch-action: pan-y; }
+#part-close { height: 100px; touch-action: none; }
+#part #part-close { cursor: ew-resize; }
+#part-chosen { padding-top: 12px; border-top: 1px solid var(--line); }
+#part-place, #part-times { font-variant-numeric: tabular-nums; }
+#part-list { display: flex; gap: 6px; min-width: 0; overflow-x: auto; }
+.nudges button { min-width: 44px; }
+.nudges span + button { margin-left: 2px; }
+.part-words { display: flex; align-items: start; gap: 10px; }
+.part-words .badge { margin-top: 8px; }
 .checks { display: grid; gap: 24px; }
 .check { display: grid; gap: 8px; }
 .check + .check { padding-top: 20px; border-top: 1px solid var(--line); }
@@ -285,6 +302,7 @@ dialog .problem { margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; b
 #sheet:has(.checks) { width: min(1000px, calc(100vw - 24px)); }
 .mark-list { display: grid; gap: 10px; margin: 8px 0; }
 .mark-list > div { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 6px 10px; }
+.mark-list audio { grid-column: 1 / -1; width: 100%; }
 .mark-list img { grid-column: 1 / -1; display: block; max-width: 100%; border-radius: 6px; }
 .seen:has(.sideways) { flex-basis: 100%; }
 .seen .sideways { flex-basis: 100%; }
@@ -330,7 +348,7 @@ dialog .problem { margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; b
   #bar label:last-of-type { order: 2; }
   #bar-volume { width: 80px; }
 
-  #sheet, #sheet:has(.checks), .editor { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; }
+  #sheet, #sheet:has(.checks), #part, .editor { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; }
   .editor { padding-bottom: env(safe-area-inset-bottom); }
   .editor .head { flex-wrap: wrap; }
   #large { height: 100dvh; }

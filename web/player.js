@@ -15,6 +15,7 @@ let order = 0; // Counts play requests: a slow download never starts over a newe
 export const player = {
   key: null, source: null, small: null, state: null, name: "", duration: 0, position: 0,
   playing: false,
+  part: null, // [from, to] in seconds: only this part, again and again
   loop: localStorage.loop !== "off",
   original: localStorage.original === "on",
   volume: Number(localStorage.volume ?? 0.8),
@@ -48,7 +49,7 @@ export function waveform(address) {
 }
 
 // An older browser may not know the format of the small copy.
-function loadSong(song) {
+export function openSong(song) {
   if (player.original || !song.small) return decode(song.source);
   return decode(song.small).catch(() => decode(song.source));
 }
@@ -63,10 +64,12 @@ function silence() {
 
 export function now() {
   if (!player.playing || !node) return player.position;
-  return (context.currentTime - startedAt) % player.duration;
+  const at = context.currentTime - startedAt;
+  const { part } = player;
+  return part ? part[0] + (at - part[0]) % (part[1] - part[0]) : at % player.duration;
 }
 
-export async function play(song, from) {
+export async function play(song, from, part = null) {
   const request = ++order;
   // Browsers only allow sound after a click, so the context is made here
   context ??= new AudioContext({ sampleRate: RATE });
@@ -76,14 +79,15 @@ export async function play(song, from) {
     volume.connect(context.destination);
   }
   const wake = context.resume();
-  const buffer = await loadSong(song);
+  const buffer = await openSong(song);
   await wake;
   if (request !== order) return;
   silence();
   const start = from ?? (player.source === song.source ? player.position : 0);
   node = context.createBufferSource();
   node.buffer = buffer;
-  node.loop = player.loop;
+  node.loop = player.loop || Boolean(part);
+  if (part) [node.loopStart, node.loopEnd] = part;
   node.connect(volume);
   node.onended = () => {
     node = null;
@@ -92,7 +96,7 @@ export async function play(song, from) {
   };
   node.start(0, start);
   startedAt = context.currentTime - start;
-  Object.assign(player, { key: song.key, source: song.source, small: song.small, state: song.state, name: song.name, duration: buffer.duration, position: start, playing: true });
+  Object.assign(player, { key: song.key, source: song.source, small: song.small, state: song.state, name: song.name, duration: buffer.duration, position: start, playing: true, part });
   player.onchange();
 }
 
@@ -114,14 +118,14 @@ export function seek(share) {
 export function setLoop(on) {
   player.loop = on;
   localStorage.loop = on ? "on" : "off";
-  if (node) node.loop = on;
+  if (node) node.loop = on || Boolean(player.part);
 }
 
 // Goes on at the same place with the other file.
 export function setOriginal(on) {
   player.original = on;
   localStorage.original = on ? "on" : "off";
-  if (player.playing) return play(player, now());
+  if (player.playing) return play(player, now(), player.part);
 }
 
 export function setVolume(value) {

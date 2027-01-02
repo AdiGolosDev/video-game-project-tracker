@@ -78,8 +78,8 @@ class Timeline:
                 if entry["comment"] and line not in touched:
                     line["comments"] += 1
                     touched.append(line)
-        for row in db.execute("SELECT mark_log.at, mark_log.kind, marks.name FROM mark_log JOIN marks ON marks.id = mark_log.mark WHERE who = 'user' AND NOT undone"):
-            line, _ = line_for("art", row["name"], row["at"])
+        for row in db.execute("SELECT mark_log.at, mark_log.kind, marks.area, marks.name FROM mark_log JOIN marks ON marks.id = mark_log.mark WHERE who = 'user' AND NOT undone"):
+            line, _ = line_for(row["area"], row["name"], row["at"])
             if line:
                 line[row["kind"]] += 1
         for event in db.execute("SELECT * FROM events WHERE kind IN ('arrived', 'changed')"):

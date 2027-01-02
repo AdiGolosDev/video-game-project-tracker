@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import agents
 import library
-from marks import LARGEST_PICTURE
+from marks import LARGEST_PICTURE, LARGEST_SOUND
 from notes import LONGEST_PHOTO, PHOTO_NAME
 from review import Refused
 from store import SESSION_DAYS
@@ -40,6 +40,8 @@ PAGE = {
     "/marks.js": ("marks.js", "text/javascript"),
     "/large.js": ("large.js", "text/javascript"),
     "/check.js": ("check.js", "text/javascript"),
+    "/part.js": ("part.js", "text/javascript"),
+    "/sound.js": ("sound.js", "text/javascript"),
     "/player.js": ("player.js", "text/javascript"),
     "/film.js": ("film.js", "text/javascript"),
     "/dialogs.js": ("dialogs.js", "text/javascript"),
@@ -60,11 +62,11 @@ ACTIONS = {
     "/api/split": ("split", ("number", "names", "name"), ()),
 }
 MARK_ACTIONS = {
-    "/api/mark": ("save", ("key", "name", "version", "file", "width", "height", "frame", "frames", "points", "words", "number"), ()),
+    "/api/mark": ("save", ("key", "name", "version", "file", "width", "height", "frame", "frames", "points", "words", "number"), ("area",)),
     "/api/mark/remove": ("remove", ("key",), ()),
     "/api/mark/judge": ("judge", ("mark", "verdict"), ("words", "name", "version", "frame")),
     "/api/mark/undo": ("undo", ("number",), ()),
-    "/api/mark/pictures": ("add_pictures", ("key",), ("spot", "whole")),
+    "/api/mark/pictures": ("add_pictures", ("key",), ("spot", "whole", "sound")),
 }
 NOTE_ACTIONS = {
     "/api/note": ("add", ("key", "text"), ("kind", "area", "priority", "topic", "photos")),
@@ -209,7 +211,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_json(200, self.server.store.notes.log(int(number) if number.isdecimal() else 0))
         elif path.startswith("/photo/") and PHOTO_NAME.fullmatch(path.removeprefix("/photo/")):
             self.send_file(self.server.store.notes.photos / path.removeprefix("/photo/"), None, True)
-        elif re.fullmatch(r"/mark/[0-9a-f]{32}\.png", path):
+        elif re.fullmatch(r"/mark/[0-9a-f]{32}\.(png|wav)", path):
             self.send_file(self.server.store.marks.folder / path.removeprefix("/mark/"), None, True)
         elif path == "/api/history":
             self.reply_json(200, self.server.store.review.history(parse_qs(address.query).get("topic", [""])[0]))
@@ -231,7 +233,7 @@ class Handler(BaseHTTPRequestHandler):
         if origin and urlsplit(origin).netloc != self.headers["Host"]:
             self.refuse(403, "Requests from other websites aren't allowed.")
             return
-        largest = LONGEST_PHOTO if photo else 3 * LARGEST_PICTURE if self.path == "/api/mark/pictures" else LONGEST_REQUEST  # Two of them, as text
+        largest = LONGEST_PHOTO if photo else 2 * (LARGEST_PICTURE + LARGEST_SOUND) if self.path == "/api/mark/pictures" else LONGEST_REQUEST  # As text
         length = self.headers.get("Content-Length", "")
         if not length.isdecimal() or int(length) > (largest if self.logged_in() else LONGEST_REQUEST):
             self.refuse(413, "This text is too long.")

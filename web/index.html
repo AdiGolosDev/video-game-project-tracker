@@ -167,6 +167,47 @@
   </div>
 </dialog>
 
+<dialog id="part" aria-label="Mark a part of a song">
+  <div class="head">
+    <div><h2></h2><div id="part-file" class="info"></div></div>
+    <button id="part-done">Close</button>
+  </div>
+  <p id="part-problem" role="status"></p>
+  <div id="part-body" hidden>
+    <canvas id="part-whole" aria-label="The whole song"></canvas>
+    <div class="row">
+      <button id="part-play" title="Play or pause (space bar)"></button>
+      <button id="part-from"></button>
+      <span id="part-place" class="info"></span>
+      <div id="part-list" aria-label="Marks on this song" hidden></div>
+    </div>
+    <p class="info">Drag over the part you mean, or tap a moment. Or play the song and press "From here" and "To here".</p>
+    <div id="part-chosen" hidden>
+      <canvas id="part-close" aria-label="The chosen part. Drag its ends"></canvas>
+      <div class="row">
+        <strong id="part-times"></strong>
+        <button id="part-again">▶ Play this part</button>
+      </div>
+      <div class="row nudges own-mark">
+        <span>Start</span>
+        <button data-nudge="from" data-by="-1" aria-label="Start earlier">−</button>
+        <button data-nudge="from" data-by="1" aria-label="Start later">+</button>
+        <span>End</span>
+        <button data-nudge="to" data-by="-1" aria-label="End earlier">−</button>
+        <button data-nudge="to" data-by="1" aria-label="End later">+</button>
+      </div>
+      <div class="part-words">
+        <span class="badge"></span>
+        <textarea rows="3" maxlength="2000" placeholder="What is wrong here?" aria-label="Your words to this part"></textarea>
+      </div>
+      <div class="row">
+        <button data-ok class="primary">OK</button>
+        <button data-delete class="own-mark">Delete</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
 <template id="card">
   <article class="card">
     <div class="show">

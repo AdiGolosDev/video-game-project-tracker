@@ -1,5 +1,7 @@
 // The dialogs of a card: history, rename, move to another topic and take files out. Used by app.js,
 // the history also by home.js.
+import { clock } from "/sound.js";
+
 const $ = selector => document.querySelector(selector);
 const SMALL = 120; // The height of an old picture until it is tapped
 const LEAST = 80; // A very wide picture is enlarged until it is about this high
@@ -222,10 +224,10 @@ function historyLine(entry, body) {
 // What he marked: the number, his words, the cut-out and what happened to it
 function markList(marks) {
   const list = element("div", "", "mark-list");
-  for (const { number, name, frame, frames, words, picture, log } of marks) {
+  for (const { number, name, frame, frames, words, picture, sound, points, log } of marks) {
     const row = element("div");
     const text = element("div");
-    text.append(element("p", words || "(no words)"), element("div", [name, frames && `frame ${frame} of ${frames}`].filter(Boolean).join(" · "), "info"));
+    text.append(element("p", words || "(no words)"), element("div", [name, points && `${clock(points[0][0] / 1000)} to ${clock(points[1][0] / 1000)}`, frames && `frame ${frame} of ${frames}`].filter(Boolean).join(" · "), "info"));
     for (const { at, who, kind, words: said } of log) {
       const verdict = { fixed: "You: fixed", wrong: "You: still wrong" }[kind];
       text.append(element("div", `${day(at)} · ${verdict ? [verdict, said].filter(Boolean).join(". ") : byAgent(who, said)}`, "check-line"));
@@ -234,9 +236,16 @@ function markList(marks) {
     if (picture) {
       const image = element("img");
       image.src = picture;
-      image.alt = `Mark ${number}: the spot without and with the line`;
+      image.alt = `Mark ${number}: ${points ? "the song with the part" : "the spot without and with the line"}`;
       image.loading = "lazy";
       row.append(image);
+    }
+    if (sound) {
+      const audio = element("audio");
+      audio.src = sound;
+      audio.controls = true;
+      audio.preload = "none";
+      row.append(audio);
     }
     list.append(row);
   }

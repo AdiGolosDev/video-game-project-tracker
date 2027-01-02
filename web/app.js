@@ -11,6 +11,7 @@ import { makeFilm } from "/film.js";
 import { countMarks, showCheck } from "/check.js";
 import { makeLarge } from "/large.js";
 import { makeMarks } from "/marks.js";
+import { makePart } from "/part.js";
 import { makeNotes } from "/notes.js";
 import { makeHome } from "/home.js";
 import { onOutbox, sendNotes, waitingNotes } from "/outbox.js";
@@ -160,6 +161,7 @@ function load() {
     for (const entry of drafts.values()) if (entry.failed && rounds.has(entry.number)) sendDraft(entry);
     draw();
     large.draw();
+    part.draw();
     if (check?.isOpen()) check.update(openMarks);
     sendWaiting();
   }).catch(console.error);
@@ -288,10 +290,11 @@ function adoptStored() {
 // Spots on the pictures. They are kept like typed text
 const marks = makeMarks({
   post, showError,
-  pieceOf: name => SECTIONS.art.topics.flatMap(topic => topic.rounds).flatMap(round => round.pieces).find(item => item.name === name),
+  pieceOf: (area, name) => SECTIONS[area].topics.flatMap(topic => topic.rounds).flatMap(round => round.pieces).find(item => item.name === name),
   changed: () => {
     for (const card of cards.values()) card.drawMarks();
     large.draw();
+    part.draw();
   },
 });
 
@@ -361,6 +364,7 @@ function showPage() {
     // A hidden film would go on sounding. Music has the player bar, so it keeps playing.
     for (const video of $("#list").querySelectorAll("video")) video.pause();
     large.close();
+    part.close();
     $("#sheet").close();
   }
   if (SECTIONS[name] && name !== section) {
@@ -395,9 +399,10 @@ function showReview() {
 }
 
 function showMarks() {
-  SECTIONS.art.tab = "Open marks";
+  const name = openMarks.find(mark => mark.answer)?.area ?? "art";
+  SECTIONS[name].tab = "Open marks";
   $("#search").value = "";
-  openPage("art");
+  openPage(name);
   drawTabs();
   startAfresh();
 }
@@ -465,7 +470,7 @@ const sectionButtons = Object.entries(SECTIONS).map(([name, part]) => [name, pre
 let tabButtons = [];
 function drawTabs() {
   $("#tabs").replaceChildren();
-  tabButtons = Object.keys(TABS).filter(name => name !== "Open marks" || section === "art").map(name => [name, pressable($("#tabs"), name, () => openTab(name))]);
+  tabButtons = Object.keys(TABS).filter(name => name !== "Open marks" || section !== "effects").map(name => [name, pressable($("#tabs"), name, () => openTab(name))]);
 }
 
 function matches(topic, words) {
@@ -717,10 +722,10 @@ function makeCard(area) {
   }
 
   // The marks that go along with what he says now
-  const unsentMarks = () => area === "art" && round ? marks.unsent(scope === "file" ? [item.name] : round.pieces.map(piece => piece.name)) : [];
+  const unsentMarks = () => area !== "effects" && round ? marks.unsent(area, scope === "file" ? [item.name] : round.pieces.map(piece => piece.name)) : [];
 
   function drawMarks() {
-    if (area !== "art" || !round) return;
+    if (area === "effects" || !round) return;
     const row = find(".marks");
     row.hidden = !item.preview;
     const mine = unsentMarks();
@@ -736,7 +741,9 @@ function makeCard(area) {
     button.classList.toggle("primary", open.some(mark => mark.answer));
     drawSaved();
   }
-  find(".marks .mark-spot").onclick = () => large.open(item.key, true);
+  const markSpot = find(".marks .mark-spot");
+  if (area === "music") markSpot.textContent = "Mark a part";
+  markSpot.onclick = () => { if (area === "music") part.open(topic.name, item); else large.open(item.key, true); };
   find(".check-marks").onclick = () => {
     check = showCheck(topic, openMarks, { post, load, openLarge: (key, frame) => large.open(key, false, frame) });
   };
@@ -775,7 +782,7 @@ function makeCard(area) {
     busy = true;
     drawButtons();
     try {
-      if (marked.length) data.marks = await marks.ready(name ? [name] : round.pieces.map(piece => piece.name));
+      if (marked.length) data.marks = await marks.ready(area, name ? [name] : round.pieces.map(piece => piece.name));
       const { id } = await post("/api/say", data);
       setServerDraft(number, name, "");
       const entry = drafts.get(key);
@@ -1053,6 +1060,8 @@ const large = makeLarge({
   },
 });
 
+const part = makePart({ marks });
+
 // ---------- The player at the bottom ----------
 
 function drawBar() {
@@ -1073,6 +1082,7 @@ function tick() {
 }
 player.onchange = () => {
   for (const card of cards.values()) card.redraw?.();
+  part.draw();
   drawBar();
   if (!ticking) tick();
 };
@@ -1095,6 +1105,11 @@ addEventListener("keydown", event => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   if (large.isOpen()) {
     if (large.press(event)) event.preventDefault();
+  } else if (part.isOpen()) {
+    if (event.key === " " && !event.target.closest("button, textarea")) {
+      event.preventDefault();
+      $("#part-play").click();
+    }
   } else if (event.key === " " && player.key && !event.target.closest("button, input, textarea, select, summary, dialog")) {
     event.preventDefault();
     togglePlay();

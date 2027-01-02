@@ -244,7 +244,7 @@ class Store:
             before = self.backup("before-restore-" + time.strftime("%Y-%m-%d-%H%M%S"))
             with self.lock, self.open() as db:
                 source.backup(db)
-        for name, folder in (("photos/*.jpg", self.notes.photos), ("marks/*.png", self.marks.folder)):
+        for name, folder in (("photos/*.jpg", self.notes.photos), ("marks/*.png", self.marks.folder), ("marks/*.wav", self.marks.folder)):
             for picture in file.parent.glob(name):
                 if not (folder / picture.name).exists():
                     shutil.copy2(picture, folder / picture.name)

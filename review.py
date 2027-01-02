@@ -269,6 +269,7 @@ class Review:
             item["file"] = best.name if best else None
         elif area == "music":
             item["preview"] = address(files[0])
+            item["file"] = files[0].name
             key = library.small_id(files[0].relative_to(self.store.files).as_posix(), current[files[0].name])
             for field, kind in (("small", "ogg"), ("wave", "json")):
                 item[field] = f"/small/{key}.{kind}" if (self.store.small / f"{key}.{kind}").exists() else None
@@ -392,7 +393,7 @@ class Review:
             if token != newest:
                 raise Refused("A newer version just arrived. Look at it, then decide.")
             if marks:
-                marked = self.store.marks.drafts(marks, [item["name"] for item in part["pieces"]] if name is None else [name])
+                marked = self.store.marks.drafts(marks, area, [item["name"] for item in part["pieces"]] if name is None else [name])
                 if rating is None and not comment:
                     targets = [item for item in part["pieces"] if item["name"] in marked]
             # The game loads these files, so a click must never change anything about them.

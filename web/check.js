@@ -2,6 +2,8 @@
 // He says "Fixed" or "Still wrong". Nothing is ever drawn on the new picture as if he had marked it there.
 import { byAgent, day, element, openSheet, sideways } from "/dialogs.js";
 import { openPicture, spotOf } from "/marks.js";
+import { pause, play, waveform } from "/player.js";
+import { clock } from "/sound.js";
 
 const isStrip = ({ width, height }) => width > 3 * height;
 const plural = (number, word) => `${number} ${word}${number === 1 ? "" : "s"}`;
@@ -11,7 +13,7 @@ function explain(mark, cut) {
   const { answer } = mark;
   if (!answer) return "";
   if (answer.missing) return `The agent says ${answer.missing} shows it. This file hasn't arrived yet.`;
-  if (!answer.item) return "There is no new picture. What the agent changed may only show in the game.";
+  if (!answer.item) return "There is nothing new to see or hear here. What the agent changed may only show in the game.";
   if (cut) return "The same place now";
   return "This is the whole new picture, because nobody can tell where your spot is in it.";
 }
@@ -24,6 +26,24 @@ function frameFor({ frame, frames, width, height, answer }, picture) {
   if (!length) return frames ? null : 0;
   if (answer.frame) return answer.frame <= length ? answer.frame : null;
   return length === frames ? frame : null;
+}
+
+// Where the part is in the new song: { from, to, note }, in seconds
+function partFor({ box, width, answer }, duration) {
+  const length = (box[2] - box[0]) / 1000;
+  let from = box[0] / 1000;
+  let note = "The same time now";
+  if (answer.frame !== null) {
+    from = answer.frame / 1000;
+    note = "The agent says it is here";
+  } else if (!answer.same || Math.abs(duration - width / 1000) > 0.05) {
+    note = "The same time now, but the song has another length, so your part may have moved";
+  }
+  if (from >= duration) {
+    from = 0;
+    note = "The new song is shorter than where your part was, so this is its beginning";
+  }
+  return { from, to: Math.min(duration, from + length), note };
 }
 
 // topic: its name and id. tools: { post, load, openLarge }. Returns { update(marks) }, called when there is new data.
@@ -61,7 +81,40 @@ export function showCheck(topic, marks, { post, load, openLarge }) {
     return opened.get(address);
   };
 
+  function playButton(label, start) {
+    const button = element("button", label);
+    button.type = "button";
+    button.onclick = () => start().catch(problem => { button.textContent = `Can't play it: ${problem.message}`; });
+    return button;
+  }
+
+  async function drawSong(mark, place, note) {
+    const { item } = mark.answer;
+    const song = { key: `music/${item.folder}/${item.name}`, source: item.preview, small: item.small, state: item.token, name: item.name };
+    const stop = element("button", "Stop");
+    stop.type = "button";
+    stop.onclick = pause;
+    try {
+      if (!item.wave) throw new Error("its waveform is still missing");
+      const { duration } = await waveform(item.wave);
+      const { from, to, note: words } = partFor(mark, duration);
+      note.textContent = `${words}: ${clock(from)} to ${clock(to)}`;
+      const row = element("div", "", "row");
+      row.append(playButton("▶ Play now", () => play(song, from, [from, to])), playButton("▶ On from there", () => play(song, from)), stop);
+      place.replaceChildren(row);
+    } catch (problem) {
+      note.textContent = `Can't find the part: ${problem.message}`;
+      const row = element("div", "", "row");
+      row.append(playButton("▶ Play the song", () => play(song, 0)), stop);
+      place.replaceChildren(row);
+    }
+  }
+
   async function drawNow(mark, place, note) {
+    if (mark.area === "music") {
+      if (mark.answer?.item) await drawSong(mark, place, note);
+      return;
+    }
     const { item, frame } = mark.answer ?? {};
     if (!item?.preview) return;
     const show = content => {
@@ -104,12 +157,13 @@ export function showCheck(topic, marks, { post, load, openLarge }) {
     const row = element("section", "", "check");
     const head = element("div", "", "check-head");
     const words = element("div");
-    const where = [mark.name, mark.frames && `frame ${mark.frame} of ${mark.frames}`, `sent ${day(mark.said)}`].filter(Boolean).join(" · ");
+    const isSong = mark.area === "music";
+    const where = [mark.name, isSong && `${clock(mark.box[0] / 1000)} to ${clock(mark.box[2] / 1000)}`, mark.frames && `frame ${mark.frame} of ${mark.frames}`, `sent ${day(mark.said)}`].filter(Boolean).join(" · ");
     words.append(element("p", mark.words || "(no words)"), element("div", where, "info"));
     head.append(element("span", mark.number, "badge"), words);
     row.append(head);
     for (const { who, at, kind, words: said, name, frame } of mark.log) {
-      const about = name && kind === "fix" ? ` (${name}${frame ? `, frame ${frame}` : ""})` : "";
+      const about = name && kind === "fix" ? ` (${name}${isSong ? frame !== null ? `, from ${clock(frame / 1000)}` : "" : frame ? `, frame ${frame}` : ""})` : "";
       row.append(element("div", `${day(at)} · ${who === "user" ? `You: still wrong${said ? `. ${said}` : ""}` : byAgent(who, said)}${about}`, who === "user" ? "check-line" : "check-line by-agent"));
     }
 
@@ -119,10 +173,14 @@ export function showCheck(topic, marks, { post, load, openLarge }) {
     if (mark.picture) {
       const image = element("img");
       image.src = mark.picture;
-      image.alt = "The spot, without and with your line";
+      image.alt = isSong ? "The song with your part" : "The spot, without and with your line";
       old.append(image);
-    } else {
+    } else if (!isSong) {
       old.append(element("p", "There is no picture of it."));
+    }
+    if (isSong) {
+      const clip = { key: `mark/${mark.id}`, source: mark.sound, small: null, state: null, name: `Mark ${mark.number}: ${mark.name}` };
+      old.append(mark.sound ? playButton("▶ Play what you marked", () => play(clip, 0)) : element("p", "There is no sound of it."));
     }
     both.append(old);
     if (mark.answer) {

@@ -83,7 +83,7 @@ def sync_finish(store, settings, options):
     newest = max(store.backups.glob("tracker-????-??-??.db"), default=None) or store.backup()
     return {"status": status_text(store, settings), "backup": newest.name,
             "photos": [photo.name for photo in store.notes.photos.glob("*.jpg")],
-            "marks": [f"{name}.png" for name in sorted(store.marks.sent_pictures()) if (store.marks.folder / f"{name}.png").exists()]}
+            "marks": [file.name for name in sorted(store.marks.sent_pictures()) for file in store.marks.folder.glob(f"{name}.*")]}
 
 
 def serve(store, settings):

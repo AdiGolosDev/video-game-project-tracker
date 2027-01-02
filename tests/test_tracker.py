@@ -1351,6 +1351,17 @@ def png(width=4, height=3, *extra):
         part(*one) for one in extra) + part(b"IDAT", rows) + part(b"IEND", b"")
 
 
+def wav(seconds=0.5, rate=8000, channels=1, extra=b""):
+    file = io.BytesIO()
+    with wave.open(file, "wb") as song:
+        song.setnchannels(channels)
+        song.setsampwidth(2)
+        song.setframerate(rate)
+        song.writeframes(b"\1\2" * int(seconds * rate) * channels)
+    data = file.getvalue()
+    return data[:12] + extra + data[12:]
+
+
 class MarksTest(TrackerTest):
     def setUp(self):
         super().setUp()
@@ -1390,7 +1401,7 @@ class MarksTest(TrackerTest):
         self.assertEqual([file.read_bytes() for file in files], [png(), png(90, 80)])
         self.assertTrue(all(file.parent == self.root / "cut-outs" for file in files))
         brief = self.tracker("brief", "--role", "art")
-        self.assertIn("Open marks on pictures: 2. Read them with tracker marks TOPIC: Slime\n", brief)
+        self.assertIn("Open marks: 2. Read them with tracker marks TOPIC: Slime\n", brief)
         self.assertRegex(brief, r'HIM .*, Slime round 1 \(slime\): keep working: "nearly": 2 marks on the picture, see: tracker marks "Slime"')
         self.assertNotIn("broken", brief)
         history = self.store.review.history(self.topic("art", "Slime")["id"])["rounds"][0]["lines"][0]
@@ -1409,7 +1420,7 @@ class MarksTest(TrackerTest):
         text = self.tracker("marks", "slime")
         self.assertIn("2 open", text)  # But they stay open until he says it is fixed
         self.assertEqual(text.count("waits for his check [this file is gone or was changed since]"), 2)
-        self.assertIn("Open marks on pictures: 2, 2 to be checked by him.", self.tracker("brief", "--role", "art"))
+        self.assertIn("Open marks: 2, 2 to be checked by him.", self.tracker("brief", "--role", "art"))
 
     def test_marks_without_a_word(self):
         """He only draws. That is no verdict, and his comments for the game's folder stay as they are."""
@@ -1554,6 +1565,77 @@ class MarksTest(TrackerTest):
         self.assertEqual(self.item("art", "enemies/slime")["folder"], "finished-potential")
         self.assertEqual([mark["answer"] for mark in self.store.marks.open_for_page()], [None, None])
         self.assertIsNotNone(self.one(number))
+
+    def part_of_song(self, name="waltz [v1]", start=200, end=800, **values):
+        """A part of the song that he has marked. Returns its key."""
+        key = secrets.token_hex(16)
+        self.store.marks.save(**{"key": key, "area": "music", "name": name, "version": (self.item("music", name) or {"token": "0" * 20})["token"], "file": "waltz [v1].wav", "width": 2000, "height": 1,
+                                 "frame": 0, "frames": 0, "points": [[start, 0], [end, 1]], "words": "the change is too sudden", "number": 1, **values})
+        return key
+
+    def send_part(self, key, name="waltz [v1]", **values):
+        part = self.part("music", name)
+        self.store.review.say(part["id"], part["token"], marks=[key], **values)
+        with self.store.open() as db:
+            return db.execute("SELECT id FROM marks WHERE key = ?", (key,)).fetchone()[0]
+
+    def test_a_part_of_a_song(self):
+        before, key = self.store.for_sync()["feedback"]["music"], self.part_of_song()
+        self.store.marks.add_pictures(key, self.text(png(12, 2)), None, self.text(wav(extra=b"LIST\4\0\0\0abcd")))
+        # Another part: what was cut out before is wrong now
+        mark = next(mark for mark in self.store.marks.for_page())
+        self.assertEqual((mark["area"], mark["pictured"]), ("music", True))
+        self.part_of_song(end=900, key=key)
+        self.assertEqual(([mark["pictured"] for mark in self.store.marks.for_page()], list(self.store.marks.folder.iterdir())), ([False], []))
+        self.store.marks.add_pictures(key, self.text(png(12, 2)), None, self.text(wav(extra=b"LIST\4\0\0\0abcd")))
+        number = self.send_part(key)
+        self.assertEqual(self.store.for_sync()["feedback"]["music"], before)
+        text = self.tracker("marks", "waltz")
+        self.assertIn('HIM: "the change is too sudden"\nPart: 0:00.2 to 0:00.9 of 0:02.0, number 1 on the song\n', text)
+        sound, picture = (Path(path) for path in re.findall(r": (/\S+\.(?:wav|png))", text))
+        self.assertEqual((sound.read_bytes(), picture.read_bytes()), (wav(), png(12, 2)))  # Only the sound stays
+        self.assertRegex(self.tracker("brief", "--role", "music"), "Open marks: 1. .*(?s:.)*1 mark on the song, see: tracker marks")
+        history = self.store.review.history(self.topic("music", "Waltz [v1]")["id"])["rounds"][0]["lines"][0]
+        self.assertEqual(history["marks"][0]["points"], [[200, 0], [900, 1]])
+        # Saved with the backups, and back from there
+        self.sync()
+        copies = self.root / "state/backups"
+        self.assertEqual(sorted(file.suffix for file in (copies / "marks").iterdir()), [".png", ".wav"])
+        new = Store(self.root / "new")
+        new.restore(next(copies.glob("*.db")))
+        self.assertEqual(next(new.marks.folder.glob("*.wav")).read_bytes(), wav())
+        # The answer: another file, and where in it
+        self.assertIsNone(self.one(number)["answer"])
+        put_song(self.game / "music/exports/waltz_v2.wav")
+        self.sync()
+        for words in (["--frame", "3", "--file", "waltz_v2"], ["--from", "0:01"], ["--from", "soon", "--file", "waltz_v2"]):
+            self.assertIn("REFUSED", self.tracker("fix", str(number), "softer", *words, "--role", "music", works=False))
+        self.tracker("fix", str(number), "softer", "--file", "music/exports/waltz_v2.wav", "--from", "0:01.2", "--role", "music")
+        answer = self.one(number)["answer"]
+        self.assertEqual((answer["item"]["name"], answer["frame"], bool(answer["item"]["wave"])), ("waltz_v2", 1200, True))
+        self.assertIn("(see waltz_v2, from 0:01.2)", self.tracker("marks", "waltz [v1]"))
+        self.store.marks.judge(number, "wrong", "still", answer["item"]["name"], answer["item"]["token"], 1200)
+        self.assertRegex(self.tracker("brief", "--role", "music"), rf'mark {number} on Waltz \[v1\]: still wrong: "still"')
+        picture_mark = self.mark()
+        self.assertIn("REFUSED", self.tracker("fix", str(picture_mark), "x", "--from", "0:01", "--file", "cat", "--role", "art", works=False))
+
+    def test_parts_that_are_refused(self):
+        key = self.part_of_song()
+        state = self.store.marks.for_page()
+        for values in ({"start": 800, "end": 200}, {"end": 250}, {"end": 2001}, {"end": 40_000, "width": 50_000}, {"points": [[1, 0]]}, {"area": "effects"}, {"name": "cat"}, {"area": "art"}):
+            with self.assertRaises(Refused, msg=values):
+                self.part_of_song(**values)
+        for wrong in (b"RIFF", wav()[:-3], wav(rate=96000), wav()[:20] + b"\3\0" + wav()[22:], b"RIFF" + b"\0" * 6_000_000, png()):
+            with self.assertRaises(Refused):
+                self.store.marks.add_pictures(key, None, None, self.text(wrong))
+        picture = self.draw()[0]
+        with self.assertRaises(Refused):
+            self.store.marks.add_pictures(picture, None, None, self.text(wav()))
+        self.store.marks.remove(picture)
+        part = self.part("art", "enemies/slime")
+        with self.assertRaises(Refused):
+            self.store.review.say(part["id"], part["token"], marks=[key])
+        self.assertEqual((state, list(self.store.marks.folder.iterdir())), (self.store.marks.for_page(), []))
 
     def test_the_topic_with_marks_is_meant(self):
         for name in ("mossy rock", "sandy rock"):
