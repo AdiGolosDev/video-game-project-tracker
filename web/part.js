@@ -30,6 +30,7 @@ export function makePart({ marks }) {
 
   let film = null; // Of the version he watched. Null for a song: { version, ...openFilm() }
   let screen = null;
+  let opening = 0; // Counts up with every opening and closing. What was asked for before belongs to another window
 
   const song = () => ({ key: item.key, source: item.preview, small: item.small, state: item.token, name: item.name });
   const mine = () => item ? marks.of(item).filter(mark => !mark.closed && (!film || mark.file === fileOf(film))) : [];
@@ -149,15 +150,23 @@ export function makePart({ marks }) {
       field.value = mark.words;
       field.readOnly = mark.sent;
       for (const own of dialog.querySelectorAll(".own-mark")) own.hidden = mark.sent;
-      if (film) screen.show(pictureAt(film, times.from)).catch(say);
+      if (film) screen.show(pictureAt(film, times.from)).catch(teller());
       else if (listen) hear(times);
     }
     drawList();
     draw();
   }
 
-  const hear = ({ from, to }) => (film ? screen.around({ from, to }) : play(song(), from, [from, to])).catch(say);
-  const say = problem => { $("#part-problem").textContent = `Can't play it: ${problem.message}`; $("#part-problem").hidden = false; };
+  const hear = ({ from, to }) => (film ? screen.around({ from, to }) : play(song(), from, [from, to])).catch(teller());
+  // For what can go wrong later. A message about a film or song that is closed by then is dropped
+  function teller() {
+    const mine = opening;
+    return problem => {
+      if (mine !== opening) return;
+      $("#part-problem").textContent = `Can't play it: ${problem.message}`;
+      $("#part-problem").hidden = false;
+    };
+  }
 
   // Keeps a part inside the song and within its limits. fixed: the side that stays
   function limit({ from, to }, fixed = "from") {
@@ -196,7 +205,7 @@ export function makePart({ marks }) {
     const next = limit(times, fixed);
     marks.reshape(selected, { points: points(next), ...pictureOf(next) }, film ?? buffer);
     look(next);
-    if (film) screen.show(pictureAt(film, fixed === "to" || isMoment(next) ? next.from : next.to - 0.001)).catch(say);
+    if (film) screen.show(pictureAt(film, fixed === "to" || isMoment(next) ? next.from : next.to - 0.001)).catch(teller());
     else hear(next);
     draw();
   }
@@ -209,15 +218,16 @@ export function makePart({ marks }) {
   // Goes to a picture, and the chosen moment goes along. What counts is the picture that is really on the screen
   async function go(number) {
     const key = moving()?.key;
+    const [mine, say] = [opening, teller()];
     try {
       const there = await screen.show(number);
-      if (!film || !key || key !== selected || !moving() || pictureAt(film, timesOf(chosen()).from) === there) return;
+      if (mine !== opening || !key || key !== selected || !moving() || pictureAt(film, timesOf(chosen()).from) === there) return;
       const next = momentOf(there);
       marks.reshape(key, { points: points(next), ...pictureOf(next) }, film);
       look(next);
       draw();
     } catch (problem) {
-      if (film) say(problem);
+      say(problem);
     }
   }
   const step = direction => go((screen.playing() ? pictureAt(film, screen.now()) : screen.shown()) + direction);
@@ -269,7 +279,7 @@ export function makePart({ marks }) {
       selected = null;
       const there = timeAt(whole, event, all());
       shape = limit({ from: Math.min(anchor, there), to: Math.max(anchor, there) }, there < anchor ? "to" : "from");
-      if (film) screen.show(pictureAt(film, there)).catch(say);
+      if (film) screen.show(pictureAt(film, there)).catch(teller());
       draw();
     },
     // done: false if the phone took the finger for scrolling
@@ -312,7 +322,7 @@ export function makePart({ marks }) {
       const least = film ? 0.002 : SHORTEST;
       // The ends can't pass each other
       shape = limit(side === "from" ? { from: Math.min(there, other - least), to: other } : { from: other, to: Math.max(there, other + least) }, side === "from" ? "to" : "from");
-      if (film) screen.show(pictureAt(film, side === "from" ? shape.from : shape.to - 0.001)).catch(say);
+      if (film) screen.show(pictureAt(film, side === "from" ? shape.from : shape.to - 0.001)).catch(teller());
       draw();
     },
     end() { if (shape) change(shape, side === "from" ? "to" : "from"); },
@@ -339,7 +349,7 @@ export function makePart({ marks }) {
 
   $("#part-play").onclick = () => {
     if (playing()) silence();
-    else start(isOurs() ? place() : 0).catch(say);
+    else start(isOurs() ? place() : 0).catch(teller());
   };
   function toHere() {
     const from = fromHere;
@@ -349,8 +359,13 @@ export function makePart({ marks }) {
   $("#part-from").onclick = async () => {
     if (film) {
       const number = screen.playing() ? pictureAt(film, screen.now()) : screen.shown();
-      const there = await screen.show(number);
-      if (film) add(momentOf(there));
+      const [mine, say] = [opening, teller()];
+      try {
+        const there = await screen.show(number);
+        if (mine === opening) add(momentOf(there));
+      } catch (problem) {
+        say(problem);
+      }
       return;
     }
     if (fromHere !== null) {
@@ -361,7 +376,7 @@ export function makePart({ marks }) {
     const here = now();
     fromHere = here;
     select(null);
-    play(song(), here).catch(say);
+    play(song(), here).catch(teller());
   };
   // Done with this part, so it doesn't go on repeating
   function finish() {
@@ -378,6 +393,7 @@ export function makePart({ marks }) {
   field.oninput = () => marks.write(selected, field.value);
   dialog.onclose = () => {
     if (playing() && fromHere !== null) toHere(); // Nothing he began gets lost
+    opening++;
     if (film) screen?.close();
     else if (isOurs()) pause();
     item = buffer = bars = shape = fromHere = selected = window_ = film = screen = null;
@@ -389,6 +405,7 @@ export function makePart({ marks }) {
     close: () => dialog.close(),
     // version: { name, address } of the film he watches. Without it, it is a song
     async open(name, newItem, version = null) {
+      const mine = ++opening;
       item = newItem;
       title = version ? `${name}, ${version.name}` : name;
       selected = shape = fromHere = null;
@@ -406,12 +423,12 @@ export function makePart({ marks }) {
       dialog.showModal();
       try {
         const loaded = version ? await openFilm(version.address) : await openSong(song());
-        if (item !== newItem) return;
+        if (mine !== opening) return;
         if (version) {
           film = { ...loaded, version: version.name };
           screen = makeScreen($("#part-film"), film, draw);
           buffer = film.buffer;
-          screen.show(0).catch(say);
+          screen.show(0).catch(teller());
         } else {
           buffer = loaded;
         }
@@ -420,7 +437,7 @@ export function makePart({ marks }) {
         $("#part-body").hidden = false;
         select(null);
       } catch (problem) {
-        if (item === newItem) $("#part-problem").textContent = `This ${version ? "film" : "song"} can't be opened: ${problem.message}`;
+        if (mine === opening) $("#part-problem").textContent = `This ${version ? "film" : "song"} can't be opened: ${problem.message}`;
       }
     },
     // The data or the player changed

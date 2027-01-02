@@ -106,16 +106,21 @@ export function makeScreen(video, film, changed = () => {}) {
   // Some browsers count from the first coded picture, not from the first shown one. That is always the same difference, and it is
   // learned at the first picture, where no older message can be meant. Without it only the time of the film counts
   let lag = null;
+  let closed = false; // From then on it says nothing and doesn't touch the video, which can show another film already
+  let drop = () => {}; // Ends the seek that is running
 
   // Always to the middle of a picture. At its very beginning some browsers still show the one before
   const seek = number => new Promise(resolve => {
     let told = null;
     let call = null;
     let timer = null;
-    const finish = () => {
+    drop = () => {
       clearTimeout(timer); // Or it would end the next one
       video.onseeked = null;
       if (call !== null) video.cancelVideoFrameCallback(call);
+    };
+    const finish = () => {
+      drop();
       if (!number && told !== null) lag ??= told - film.starts[0];
       shown = pictureAt(film, told === null || lag === null ? video.currentTime : told - lag);
       resolve();
@@ -133,12 +138,16 @@ export function makeScreen(video, film, changed = () => {}) {
     video.onseeked = () => { if (fits()) finish(); else timer = setTimeout(finish, call === null ? 0 : PATIENCE); };
     video.currentTime = (film.starts[number] + endOf(film, number)) / 2;
   });
+  let patience = null;
   const ready = new Promise((resolve, reject) => {
     const refuse = () => reject(new Error("this browser can't show this film"));
     video.onloadeddata = resolve;
     video.onerror = refuse;
-    setTimeout(refuse, LONGEST_LOAD);
-  }).then(() => seek(0));
+    patience = setTimeout(refuse, LONGEST_LOAD);
+  }).then(() => {
+    clearTimeout(patience);
+    return seek(0);
+  });
   video.src = address;
 
   async function follow() {
@@ -148,7 +157,7 @@ export function makeScreen(video, film, changed = () => {}) {
         const number = wanted;
         wanted = null;
         await seek(number);
-        changed();
+        if (!closed) changed();
       }
     } finally {
       running = null;
@@ -168,7 +177,7 @@ export function makeScreen(video, film, changed = () => {}) {
     video.pause();
   }
   function watch() {
-    if (video.paused) return;
+    if (closed || video.paused) return;
     shown = pictureAt(film, video.currentTime);
     if (stopAt !== null && video.currentTime >= stopAt.to) {
       const { back } = stopAt;
@@ -181,6 +190,7 @@ export function makeScreen(video, film, changed = () => {}) {
   async function play(from, until = null) {
     await ready;
     await running;
+    if (closed) return;
     stopAt = until;
     video.currentTime = from;
     try {
@@ -202,9 +212,13 @@ export function makeScreen(video, film, changed = () => {}) {
     /** Plays a moment with what is around it, and goes back to it. */
     around: ({ from, to }) => play(Math.max(0, from - AROUND), { to: Math.min(film.end - 0.02, to + AROUND), back: pictureAt(film, from) }),
     close() {
+      if (closed) return;
       halt();
+      closed = true;
       wanted = null;
-      video.onended = video.onseeked = video.onerror = null;
+      clearTimeout(patience);
+      drop();
+      video.onended = video.onloadeddata = video.onerror = null;
       video.removeAttribute("src");
       video.load();
       URL.revokeObjectURL(address);
