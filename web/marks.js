@@ -12,6 +12,7 @@ const NEAR = 0.5; // So many seconds before and after a moment go along. hearing
 const SEND_MS = 60000; // Pictures take longer than text
 const MOST_POINTS = 200;
 const SPOT_SIDE = 480; // The cut-out is enlarged up to about this size
+const WHOLE_SIDE = 960; // And a small whole picture up to this one, or the numbers would cover it
 const MARGIN = 0.5; // So much around the spot, compared to its size
 const LEAST_MARGIN = 16;
 const LONGEST_SIDE = 4096;
@@ -144,9 +145,11 @@ function drawSpot(source, mark) {
 
 function drawWhole(source, marks) {
   if (isStrip(source)) return null; // It says nothing as a whole
-  const zoom = Math.min(1, LONGEST_SIDE / Math.max(source.width, source.height));
+  const side = Math.max(source.width, source.height);
+  const zoom = side < WHOLE_SIDE ? Math.floor(WHOLE_SIDE / side) : Math.min(1, LONGEST_SIDE / side);
   const canvas = canvasOf(source.width * zoom, source.height * zoom);
   const context = canvas.getContext("2d");
+  context.imageSmoothingEnabled = zoom < 1;
   context.drawImage(source, 0, 0, canvas.width, canvas.height);
   for (const mark of marks) drawMark(context, mark, { x: 0, y: 0, zoom }, { unit: Math.max(1, Math.max(canvas.width, canvas.height) / 900), room: canvas });
   return canvas;
