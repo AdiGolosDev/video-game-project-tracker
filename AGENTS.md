@@ -31,6 +31,7 @@ If `TRACKER_HANDOFF.md` exists in this folder, read it first. It is private and 
 - Never delete or overwrite the user's work. Restoring an old version creates a new file.
 - A rating belongs to the exact version the user saw. A newer version needs a new review.
 - Only the user can rate, approve ideas and sign off milestones. The server refuses these from an agent's key.
+- An agent closes a task or phase only with the user's exact words (`--ok`), never with its own. The page shows them as the agent's claim.
 
 ## Who does what
 - Well-described, low-risk work (layout, styling, simple pages, tests, docs) goes to the `builder` agent as one clear brief: what to change, which files, which tests.

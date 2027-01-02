@@ -21,6 +21,8 @@ Settings: [settings.example.toml](settings.example.toml) and [sync.example.toml]
 
 `agent.py` is the command agents use on the computer with the game (call it `tracker`). `tracker brief --role planner` prints a short text: what you said since their last session, what waits for you, and what is open. They can add tasks and the phases of a milestone, propose ideas, hand things to you and say what is new in a round. They can't approve, answer or sign off anything for you: the server refuses it.
 
+**Tasks that tidy up after themselves.** A task or phase knows the rounds and marks that were made for it. When it is done, rounds of it that still wait or need work are put aside and its open marks are closed. Nothing is deleted, no file moves, and what also belongs to another open task stays. If you haven't judged something yet, you are asked first. An agent can only close a task with your words: `tracker done 12 --ok "yes, that can go in"`. You see who closed it and what it says you wrote, and one tap opens it again with everything as it was.
+
 After a phase or at the end of a session an agent reports with one command: what it did, problems, what you should test, what is next. The test then waits for you, and you say "Done" or send it back with a few words. Files, verdicts and commits arrive by themselves. If there are commits without a report, the page says so. When you tell an agent to check the tracker, `tracker news ID` shows only what is new since it last looked.
 
 `tracker marks TOPIC` shows the spots and parts you marked, and saves the cut-outs on the agent's computer.
