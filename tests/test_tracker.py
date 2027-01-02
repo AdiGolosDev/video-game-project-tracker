@@ -490,9 +490,20 @@ class ReviewTest(TrackerTest):
         put(self.game / "art/draft/enemies/troll_v2_idle.png", "troll 2")
         self.sync()
         self.assertEqual([(part["number"], part["status"]) for part in self.topic("effects", "Splash")["rounds"]],
-                         [(3, "review"), (2, "replaced"), (1, "replaced")])
-        self.assertEqual([part["status"] for part in self.topic("art", "Troll")["rounds"]], ["review", "replaced"])
+                         [(3, "review"), (2, "review"), (1, "replaced")])
+        # He never saw them, and nobody said that the new one takes their place
+        self.assertEqual([part["status"] for part in self.topic("art", "Troll")["rounds"]], ["review", "review"])
         self.assertEqual(self.feedback("effects")["splash"]["rating"], "keep-working")
+
+    def test_a_late_file_of_a_replaced_round_is_shown(self):
+        self.put_rounds()
+        self.rate("art", self.troll("idle"), "keep-working")
+        put(self.game / "art/draft/enemies/troll_v2_idle.png", "troll 2")
+        self.sync()
+        self.assertEqual(self.part("art", self.troll("idle"))["status"], "replaced")
+        put(self.game / "art/draft/enemies/troll_v1_flee.png", "late")
+        self.sync()
+        self.assertEqual(self.part("art", self.troll("flee"))["status"], "review")
 
     def test_approved_rounds_are_never_replaced(self):
         self.put_rounds()
@@ -1273,6 +1284,41 @@ class AgentTest(TrackerTest):
 
     def tracker_fast(self, *words):
         return agents.Agents(self.store, {**tracker.DEFAULTS, "areas": ["Art"], "project": "Demo"}).run(list(words))
+
+    def rounds(self, name):
+        return [(part["number"], part["status"], len(part["pieces"])) for part in self.topic("art", name)["rounds"]]
+
+    def test_a_picture_he_never_saw_is_never_hidden(self):
+        for name in ("normal", "slow"):
+            put(self.game / f"art/draft/flip_{name}_v1.png", name)
+        self.sync()
+        self.tracker("round", "Flip", "--new-topic", "--files", "flip_normal_v1", "flip_slow_v1", "--changed", "first", "--role", "art")
+        self.rate("art", "flip_slow_v1", "keep-working")
+        # Together, without anyone saying that they belong together
+        for name in ("normal", "slow"):
+            put(self.game / f"art/draft/flip_{name}_v2.png", name)
+        self.sync()
+        self.assertEqual(self.rounds("Flip"), [(2, "review", 2), (1, "replaced", 2)])
+        # One comes a few minutes later, and he was faster
+        put(self.game / "art/draft/flip_normal_v3.png", "3")
+        self.sync()
+        self.assertEqual(self.rounds("Flip"), [(3, "review", 1), (2, "review", 2), (1, "replaced", 2)])
+        self.rate("art", "flip_normal_v3", "approved")
+        self.assertEqual(self.rounds("Flip")[1], (2, "review", 2))  # His verdict hides nothing else either
+        put(self.game / "art/draft/flip_slow_v3.png", "3")
+        self.sync()
+        self.assertEqual(self.rounds("Flip")[0], (3, "review", 2))
+        self.assertEqual(self.part("art", "flip_slow_v3")["applies_to"], ["flip_slow_v3"])
+        # Judged, but one file was reworked since
+        self.rate("art", "flip_slow_v2", "keep-working")
+        put(self.game / "art/draft/flip_slow_v2.png", "better", OLD + 50)
+        self.sync()
+        put(self.game / "art/draft/flip_slow_v4.png", "4")
+        self.sync()
+        self.assertEqual([part[:2] for part in self.rounds("Flip")], [(4, "review"), (3, "review"), (2, "review"), (1, "replaced")])
+        # Who says it himself is told what left the lists
+        put(self.game / "art/draft/odd.png", "5")
+        self.assertIn("hasn't judged all of round 4", self.tracker("round", "Flip", "--files", "odd", "--changed", "all new", "--role", "art"))
 
     def test_naming_rounds(self):
         self.rate("art", "enemies/slime", "keep-working")

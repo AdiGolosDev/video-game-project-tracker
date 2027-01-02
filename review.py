@@ -442,7 +442,7 @@ class Review:
             if rating:
                 db.execute("UPDATE rounds SET state = 'open', replaced_by = NULL WHERE id = ?", (part["id"],))
             if rating == "approved":
-                before["replaced"] = self.replace_older(db, part["topic"], part["id"])
+                before["replaced"] = self.replace_older(db, part["topic"], part["id"], only_judged=True)
             db.execute("DELETE FROM drafts WHERE round = ? AND name = ?", (part["id"], name or ""))
             entry = db.execute(
                 "INSERT INTO entries (at, area, covers, own, rating, comment, version, seen, snapshot, undo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -606,20 +606,40 @@ class Review:
                 if entry["rating"] != common:
                     db.execute("UPDATE entries SET own = 1 WHERE id = ?", (entry["id"],))
 
-    def replace_older(self, db, topic, newest):
-        """Older rounds that wait or need work leave the lists. Approved ones and what the game uses never do."""
+    def replace_older(self, db, topic, newest, only_judged=False):
+        """Older rounds that wait or need work leave the lists. Approved ones and what the game uses never do.
+        only_judged: nobody said that the new round takes their place, so what he hasn't judged stays."""
+        replaced = [number for number in self.outdated(db, topic, newest) if not (only_judged and self.is_unjudged(db, number))]
+        db.executemany("UPDATE rounds SET state = 'replaced', replaced_by = ? WHERE id = ?", [(newest, number) for number in replaced])
+        return replaced
+
+    def outdated(self, db, topic, newest):
+        """The open rounds a newer one can replace."""
         limit = db.execute("SELECT number FROM rounds WHERE id = ?", (newest,)).fetchone()["number"]
         area = db.execute("SELECT area FROM topics WHERE id = ?", (topic,)).fetchone()["area"]
         found = library.FIND[area](self.store.files)
-        replaced = []
+        outdated = []
         for part in db.execute("SELECT id FROM rounds WHERE topic = ? AND number < ? AND state = 'open'", (topic, limit)).fetchall():
             names = [row["name"] for row in db.execute("SELECT name FROM pieces WHERE round = ?", (part["id"],))]
             ratings = {name: (db.execute("SELECT rating FROM feedback WHERE area = ? AND name = ?", (area, name)).fetchone() or [None])[0] for name in names}
             kept = "approved" in ratings.values() or any((folder, name) in found for name in names for folder in (POTENTIAL, IN_USE, IN_GAME))
             if not kept and any(rating != "discard" for rating in ratings.values()):
-                db.execute("UPDATE rounds SET state = 'replaced', replaced_by = ? WHERE id = ?", (newest, part["id"]))
-                replaced.append(part["id"])
-        return replaced
+                outdated.append(part["id"])
+        return outdated
+
+    @staticmethod
+    def is_unjudged(db, number):
+        """True if he said nothing yet about one of the files, exactly as it is now."""
+        area = db.execute("SELECT area FROM rounds JOIN topics ON topics.id = topic WHERE rounds.id = ?", (number,)).fetchone()["area"]
+        left = {row["name"]: json.loads(row["files"]) for row in db.execute("SELECT name, files FROM pieces WHERE round = ? AND files != '{}'", (number,))}
+        marked = {(row["entry"], row["name"]) for row in db.execute("SELECT entry, name FROM marks WHERE area = ? AND entry IS NOT NULL", (area,))}
+        for entry in db.execute("SELECT * FROM entries WHERE area = ? AND NOT undone", (area,)):
+            seen = json.loads(entry["seen"] or "{}")
+            for name in left.keys() & set(json.loads(entry["covers"])):
+                said = entry["rating"] or entry["comment"] or (entry["id"], name) in marked
+                if said and (name not in seen or library.is_seen(left[name], seen[name]["files"])):
+                    del left[name]
+        return bool(left)
 
     def name_round(self, area, topic, title, names, who, changed, look):
         """An agent says which round files belong to. Returns what was done as text.
@@ -657,12 +677,16 @@ class Review:
                         db.execute("UPDATE pieces SET round = ? WHERE area = ? AND name = ?", (part, area, name))
                     else:
                         db.execute("INSERT OR REPLACE INTO namings VALUES (?, ?, ?)", (area, name, part))
+                unjudged = [older for older in self.outdated(db, topic, part) if self.is_unjudged(db, older)]
                 if there:
                     self.replace_older(db, topic, part)
                 db.execute("DELETE FROM rounds WHERE id NOT IN (SELECT round FROM pieces) AND id NOT IN (SELECT round FROM namings)")
                 self.remove_empty_topics(db)
                 waiting = len(full) - len(there)
                 text = f"{len(there)} files are in the round." + (f" {waiting} haven't arrived yet and join it when they do." if waiting else "")
+                for older in unjudged:
+                    number = db.execute("SELECT number FROM rounds WHERE id = ?", (older,)).fetchone()["number"]
+                    text += f" He hasn't judged all of round {number}, and the new one takes its place. Name files that belong together in one call."
             db.execute("INSERT INTO round_notes (round, at, who, changed, look) VALUES (?, ?, ?, ?, ?)", (part, time.time(), who, changed, look))
             row = db.execute("SELECT rounds.number, topics.name FROM rounds JOIN topics ON topics.id = topic WHERE rounds.id = ?", (part,)).fetchone()
             return f"{row['name']}, round {row['number']}. {text}"
@@ -684,7 +708,7 @@ class Review:
                 if name in known:
                     self.notice_change(db, area, known[name], files)
             for name in sorted(set(current) - set(known)):
-                part = self.named_round(db, area, name) or (self.find_round(db, area, name) if group else None)
+                part = self.named_round(db, area, name) or (self.find_round(db, area, name, first) if group else None)
                 if part is None:
                     number = split_name(name)[1]
                     part = self.new_round(db, self.new_topic(db, area, title(split_name(name)[0] if group else name)), (number or 1) if group else 1)
@@ -719,28 +743,35 @@ class Review:
         self.replace_older(db, row["topic"], row["round"])
         return row["round"]
 
-    def find_round(self, db, area, name):
-        """Only an exact match counts: the same name except for the number of the round."""
+    def find_round(self, db, area, name, first):
+        """Only an exact match counts: the same name except for the number of the round.
+        first: of a collection that existed before the tracker, only the newest rounds wait for him."""
         prefix, number = split_name(name)
         if number is None:
             return None
-        same = [(split_name(row["name"])[1] or 1, row) for row in db.execute(
-            "SELECT pieces.name, rounds.id, rounds.number, rounds.topic FROM pieces JOIN rounds ON rounds.id = pieces.round WHERE area = ?", (area,))
-            if split_name(row["name"])[0] == prefix]
+        known = [(*split_name(row["name"]), row) for row in db.execute(
+            "SELECT pieces.name, rounds.* FROM pieces JOIN rounds ON rounds.id = pieces.round WHERE area = ?", (area,))]
+        same = [(found or 1, row) for start, found, row in known if start == prefix]
         if len({row["topic"] for _, row in same}) != 1:
             return None
         topic = same[0][1]["topic"]
-        there = next((row["id"] for known, row in same if known == number), None)
+        there = next((row["id"] for found, row in same if found == number), None)
+        if there is None:
+            # Files that were in one round before stay together, also if the topic counts differently or one comes later
+            before = {row["id"] for _, row in same}
+            together = {start for start, _, row in known if row["id"] in before}
+            there = next((row["id"] for start, found, row in known if start in together and found == number
+                          and row["id"] not in before and row["topic"] == topic and row["state"] == "open" and not row["alone"]), None)
         if there:
-            db.execute("UPDATE rounds SET state = 'open', replaced_by = NULL WHERE id = ? AND state = 'aside'", (there,))
+            db.execute("UPDATE rounds SET state = 'open', replaced_by = NULL WHERE id = ?", (there,))  # A new file is never hidden
             return there
         highest = db.execute("SELECT MAX(number) FROM rounds WHERE topic = ?", (topic,)).fetchone()[0]
         taken = db.execute("SELECT 1 FROM rounds WHERE topic = ? AND number = ?", (topic, number)).fetchone()
-        if taken or any(known != row["number"] for known, row in same):
+        if taken or any(found != row["number"] for found, row in same):
             number = highest + 1  # The topic counts differently than the names of these files
         part = self.new_round(db, topic, number)
         if number > highest:
-            self.replace_older(db, topic, part)
+            self.replace_older(db, topic, part, only_judged=not first)
         return part
 
     def not_adopted(self, db):
