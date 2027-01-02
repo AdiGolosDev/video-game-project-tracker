@@ -2196,6 +2196,14 @@ class WebsiteTest(TrackerTest):
                 self.assertEqual(server.theme_css(wrong), "", wrong)
         self.assertEqual(log.getvalue().count("is not used"), 7)
 
+    def test_the_name_in_several_colours(self):
+        parts = [["Slime ", "text"], ["Dragon", "main"]]
+        self.assertEqual(server.name_colours("Slime Dragon", parts), parts)
+        self.assertEqual(server.name_colours("Slime Dragon", None), [["Slime Dragon", "text"]])
+        for wrong in ([["Slime ", "text"]], [["Slime ", "text"], ["Dragon", "red; x"]], [["Slime Dragon"]], "Slime Dragon", [["Slime Dragon", ["text"]]]):
+            with self.subTest(wrong), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(server.name_colours("Slime Dragon", wrong), [["Slime Dragon", "text"]], wrong)
+
     def test_every_colour_of_a_theme_exists(self):
         style = (CODE / "web/style.css").read_text()
         for name in server.COLOURS:

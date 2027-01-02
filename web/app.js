@@ -184,8 +184,14 @@ function ago(seconds) {
   return `${Math.round(seconds / 86400)} days ago`;
 }
 
-function drawStatus({ project, last_sync, sync_problem, low_space }) {
-  document.title = $("#project").textContent = project;
+function drawStatus({ project, name_colours, last_sync, sync_problem, low_space }) {
+  document.title = project;
+  $("#name").replaceChildren(...name_colours.map(([part, colour]) => {
+    const span = document.createElement("span");
+    span.textContent = part;
+    span.style.color = `var(--${colour})`;
+    return span;
+  }));
   const age = Date.now() / 1000 - last_sync;
   const files = last_sync ? `Files from the game's computer: ${ago(age)}${age > SYNC_LATE ? " (it may be asleep)" : ""}` : "No files were sent yet";
   const parts = [];
