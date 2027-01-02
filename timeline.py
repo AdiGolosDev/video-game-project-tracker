@@ -134,7 +134,10 @@ class Timeline:
                                       "ORDER BY agent_notes.id DESC LIMIT ?", (newest,))]
 
     def git(self, *arguments):
-        result = subprocess.run(["git", "--git-dir", str(self.store.data / "code.git"), *arguments], capture_output=True, text=True)
+        try:
+            result = subprocess.run(["git", "--git-dir", str(self.store.data / "code.git"), *arguments], capture_output=True, text=True)
+        except FileNotFoundError:
+            return ""  # The demo also works without git
         return result.stdout if result.returncode == 0 else ""
 
     def commits(self):

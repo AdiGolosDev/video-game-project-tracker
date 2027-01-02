@@ -23,8 +23,8 @@
 *.mp4
 *.pdf
 
-# Made-up demo entries may be published. The rules below still apply to them.
-!/demo/**
+# The files of the demo game are published. The rules below still apply to them.
+!/demo_game/files/**
 
 # Private planning notes
 /TRACKER_HANDOFF.md

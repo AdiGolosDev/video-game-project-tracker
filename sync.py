@@ -15,7 +15,6 @@ It stops instead of guessing when something looks wrong, and the tracker shows w
 import argparse
 import array
 import base64
-import fcntl
 import fnmatch
 import hashlib
 import json
@@ -297,21 +296,26 @@ def write_file(file, text):
 
 # ---------- Small copies of songs ----------
 
-def make_wave(song):
-    """The same bars the page draws: the average loudness of 160 parts of the first channel."""
-    sound = subprocess.run(
-        ["ffmpeg", "-v", "error", "-nostdin", "-i", song, "-map", "0:a:0", "-af", "pan=mono|c0=c0", "-ar", str(WAVE_RATE), "-f", "s16le", "-"],
-        capture_output=True, check=True, timeout=300).stdout
-    samples = array.array("h", sound)
-    if not samples:
-        raise ValueError("no sound in it")
+def loudness(samples, rate):
+    """The same bars the page draws: the average loudness of 160 parts."""
     size = len(samples) / BARS
     bars = []
     for bar in range(BARS):
         part = samples[int(bar * size):int((bar + 1) * size)]
         bars.append(math.sqrt(sum(value * value for value in part) / max(1, len(part))))
     loudest = max(*bars, 1)
-    return {"bars": [round(bar / loudest, 4) for bar in bars], "duration": len(samples) / WAVE_RATE}
+    return {"bars": [round(bar / loudest, 4) for bar in bars], "duration": len(samples) / rate}
+
+
+def make_wave(song):
+    """From the first channel, as the page does it."""
+    sound = subprocess.run(
+        ["ffmpeg", "-v", "error", "-nostdin", "-i", song, "-map", "0:a:0", "-af", "pan=mono|c0=c0", "-ar", str(WAVE_RATE), "-f", "s16le", "-"],
+        capture_output=True, check=True, timeout=300).stdout
+    samples = array.array("h", sound)
+    if not samples:
+        raise ValueError("no sound in it")
+    return loudness(samples, WAVE_RATE)
 
 
 def make_small(game, folder, hot, trial):
@@ -505,6 +509,7 @@ def sync(settings, server, trial, allow_shrink):
 def main():
     global agent
     import agent  # It needs this file, too
+    import fcntl  # Not on Windows, and only needed here
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--settings", type=Path, default=SETTINGS)
     parser.add_argument("--trial", action="store_true", help="change nothing, only show what would happen")
