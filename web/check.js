@@ -7,6 +7,8 @@ import { canvasFor, inPieces, isStrip, setSize } from "/picture.js";
 import { pause, play, waveform } from "/player.js";
 import { clock, exact } from "/sound.js";
 
+const SMALL = 480; // Up to this side a picture is enlarged with hard pixels
+
 const plural = (number, word) => `${number} ${word}${number === 1 ? "" : "s"}`;
 
 // What the "now" side shows, in words. cut: the same place could be cut out
@@ -192,6 +194,9 @@ export function makeChecks({ post, load, openLarge, said }) {
         const height = Math.min(picture.height, 160);
         content = inPieces(content, picture, item.name);
         setSize(content, picture.width * height / picture.height, height);
+      } else if (same === null) {
+        content.classList.add("whole");
+        content.classList.toggle("crisp", Math.max(picture.width, picture.height) < SMALL);
       }
       const button = show(content);
       if (wide) place.replaceChildren(sideways(button));

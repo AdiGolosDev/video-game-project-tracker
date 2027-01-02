@@ -397,6 +397,8 @@ dialog .problem { margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; b
 .compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; align-items: start; }
 .compare figure { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; }
 .compare img, .compare canvas { display: block; max-width: 100%; max-height: 60vh; border-radius: 6px; background: var(--checks); }
+.compare .enlarge:has(.whole), .compare .whole { width: 100%; } /* As big as the spot beside it */
+.compare .whole { height: auto; object-fit: contain; }
 .compare .sideways :is(img, canvas) { max-width: none; max-height: none; }
 .compare .pieces canvas { border-radius: 0; }
 .compare.films { grid-template-columns: minmax(0, 1fr); }
