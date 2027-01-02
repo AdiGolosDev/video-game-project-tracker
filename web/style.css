@@ -177,7 +177,7 @@ dialog .chips, dialog .switch { background: var(--page); }
 .tile-open:active:enabled { transform: scale(.985); }
 .tile-words { display: grid; gap: 3px; padding: 9px 11px 11px; }
 .tile .name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 15px; line-height: 1.25; }
-.thumb-box { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; width: 100%; aspect-ratio: 4 / 3; overflow: hidden; background: var(--checks); color: var(--dim); font-size: 13px; text-align: center; }
+.thumb-box { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; width: 100%; aspect-ratio: 4 / 3; overflow: hidden; background: var(--checks); color: var(--dim); font-size: 13px; text-align: center; }
 .thumb-box canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
 .thumb-box .thumb-wave { width: 88%; height: 60%; }
 .thumb-box.small { flex: none; width: 64px; height: 50px; border-radius: 8px; aspect-ratio: auto; }
@@ -197,11 +197,13 @@ dialog .chips, dialog .switch { background: var(--page); }
 .turn { position: absolute; top: calc(50% - 27px); width: 44px; height: 54px; padding: 0; background: var(--page); font-size: 24px; line-height: 1; }
 .turn.before { left: 8px; }
 .turn.after { right: 8px; }
-.mark-spot { position: absolute; right: 8px; bottom: 8px; background: var(--page); }
-.show:has(.song) .mark-spot { position: static; margin-top: 10px; }
+.under { display: flex; align-items: center; gap: 12px; }
+.under .strip { flex: 1; min-width: 0; }
+.under:not(:has(> :not([hidden]))) { display: none; }
+.mark-spot { flex: none; }
 .stage { display: grid; place-items: center; height: clamp(220px, 50vh, 560px); overflow: hidden; border-radius: 12px; background: var(--checks); color: var(--dim); }
 .embedded .stage { height: clamp(200px, 42vh, 460px); }
-.stage img { cursor: zoom-in; }
+.stage img, .stage .pieces { cursor: zoom-in; }
 .stage > img { max-width: 100%; height: auto; }
 .stage.song { grid-template-columns: auto 1fr; gap: 14px; height: 120px; padding: 0 16px; background: var(--panel); }
 .embedded .stage.song { background: var(--page); }
@@ -242,8 +244,7 @@ dialog .chips, dialog .switch { background: var(--page); }
 .strip { display: flex; gap: 8px; overflow-x: auto; padding: 4px; }
 .strip button { position: relative; flex: 0 0 auto; max-width: 200px; min-height: 40px; overflow: hidden; border-width: 2px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .strip button.picture { width: 58px; height: 58px; padding: 2px; background: var(--checks); }
-.strip img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.strip img.long, .choices img.long { object-fit: cover; object-position: left; }
+.picture .thumb-box { height: 100%; border-radius: 6px; aspect-ratio: auto; }
 .strip button.plain { max-width: 110px; padding: 2px 6px; white-space: normal; line-height: 1.2; }
 .plain .label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .plain .type { display: block; color: var(--dim); font-size: 10px; }
@@ -288,7 +289,9 @@ dialog .chips, dialog .switch { background: var(--page); }
 #mark-words textarea { flex: 1; min-width: 0; min-height: 0; resize: none; }
 .badge { display: inline-grid; flex: none; place-items: center; min-width: 24px; height: 24px; padding: 0 4px; border-radius: 99px; background: var(--mark); color: var(--on-mark); font-size: 13px; font-weight: 700; }
 #picture.dragging { cursor: grabbing; }
-#picture canvas { position: absolute; top: 0; left: 0; max-width: none; background: var(--checks); }
+#picture > * { position: absolute; top: 0; left: 0; max-width: none; background: var(--checks); }
+.pieces { display: flex; }
+.pieces canvas { flex: none; height: 100%; pointer-events: none; }
 #tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 16px; border-top: 1px solid var(--line); background: var(--card); }
 #caption { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #zoom-level { min-width: 52px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -317,8 +320,6 @@ dialog .problem { margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; b
 .choices { display: grid; gap: 6px; }
 .choices button { text-align: left; }
 .choices label { display: flex; align-items: center; gap: 10px; min-height: 44px; }
-.choices img { display: block; width: 44px; height: 44px; object-fit: contain; background: var(--checks); }
-.thumb { position: relative; flex: none; }
 .copy-text { display: block; margin-bottom: 8px; }
 .offscreen { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; }
 .brief { margin-top: 6px; }
@@ -385,7 +386,8 @@ dialog .problem { margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; b
 .compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; align-items: start; }
 .compare figure { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; }
 .compare img, .compare canvas { display: block; max-width: 100%; max-height: 60vh; border-radius: 6px; background: var(--checks); }
-.compare .sideways :is(img, canvas) { max-width: none; }
+.compare .sideways :is(img, canvas) { max-width: none; max-height: none; }
+.compare .pieces canvas { border-radius: 0; }
 .enlarge { padding: 0; border: 0; background: none; cursor: zoom-in; text-align: left; }
 #sheet:has(.checks) { width: min(1000px, calc(100vw - 24px)); }
 .mark-list { display: grid; gap: 10px; margin: 8px 0; }

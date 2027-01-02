@@ -2,6 +2,7 @@
 // large.js and part.js are the views he marks in. A mark is saved like typed text: first on this device, then on the server.
 import { openGif } from "/gif.js";
 import { colour } from "/icons.js";
+import { isStrip } from "/picture.js";
 import { openSong } from "/player.js";
 import { asText as soundAsText, pictureOf, wavOf } from "/sound.js";
 
@@ -12,7 +13,6 @@ const SPOT_SIDE = 480; // The cut-out is enlarged up to about this size
 const MARGIN = 0.5; // So much around the spot, compared to its size
 const LEAST_MARGIN = 16;
 const LONGEST_SIDE = 4096;
-const WIDE = 3; // A strip that is this much wider than high says nothing as a whole
 const EDGE = "#000";
 
 const local = key => `mark/${key}`;
@@ -141,7 +141,7 @@ function drawSpot(source, mark) {
 }
 
 function drawWhole(source, marks) {
-  if (source.width > WIDE * source.height) return null;
+  if (isStrip(source)) return null; // It says nothing as a whole
   const zoom = Math.min(1, LONGEST_SIDE / Math.max(source.width, source.height));
   const canvas = canvasOf(source.width * zoom, source.height * zoom);
   const context = canvas.getContext("2d");

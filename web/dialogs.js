@@ -1,5 +1,7 @@
 // The dialogs of a card: history, rename, move to another topic and take files out. Used by app.js,
 // the history also by home.js.
+import { makeThumb } from "/library.js";
+import { cutSign, inPieces, isWide, setSize } from "/picture.js";
 import { clock } from "/sound.js";
 
 const $ = selector => document.querySelector(selector);
@@ -14,26 +16,9 @@ export const byAgent = (who, text) => `${who[0].toUpperCase()}${who.slice(1)}: $
 
 // ---------- Very wide pictures, like animation strips ----------
 
-export const isWide = image => image.naturalWidth > 3 * image.naturalHeight;
 // Whole steps up to about 80 px, never higher than `most`. Shrunk only if the height itself doesn't fit.
 export const wideZoom = (height, most) => height > most ? most / height
   : Math.max(1, Math.min(Math.ceil(LEAST / height), Math.floor(most / height)));
-
-// A small square preview. Of a very wide picture it shows the left end at full height.
-export function fitThumb(image, sign) {
-  const wide = isWide(image);
-  image.classList.toggle("long", wide);
-  sign.hidden = !wide;
-  image.classList.toggle("crisp", wide ? image.naturalHeight < image.clientHeight
-    : Math.max(image.naturalWidth, image.naturalHeight) < image.clientWidth);
-}
-
-// Says that there is more to the right
-export function cutSign() {
-  const sign = element("span", "…", "cut");
-  sign.setAttribute("aria-hidden", "true");
-  return sign;
-}
 
 // Puts the content into a box that scrolls sideways, with the sign as long as there is more to see
 export function sideways(content) {
@@ -130,6 +115,7 @@ function oldPicture({ file, address }, body) {
   const place = element("div", "", "place");
   const frame = element("button");
   const image = element("img");
+  let shown = image;
   let big = false;
   const fit = () => {
     const { naturalWidth: width, naturalHeight: height } = image;
@@ -142,9 +128,8 @@ function oldPicture({ file, address }, body) {
       room = Math.min((body.clientWidth - 2) / width, (big ? innerHeight * 0.6 : SMALL) / height);
     }
     const zoom = room > 1 ? Math.floor(room) : room;
-    image.width = width * zoom;
-    image.height = height * zoom;
-    image.classList.toggle("crisp", zoom >= 1);
+    setSize(shown, width * zoom, height * zoom);
+    shown.classList.toggle("crisp", zoom >= 1);
   };
   frame.type = "button";
   frame.setAttribute("aria-pressed", big);
@@ -156,6 +141,8 @@ function oldPicture({ file, address }, body) {
   image.loading = "lazy";
   image.alt = file;
   image.onload = () => {
+    shown = inPieces(image, { width: image.naturalWidth, height: image.naturalHeight }, file);
+    frame.replaceChildren(shown);
     fit();
     if (isWide(image)) place.replaceChildren(sideways(frame));
   };
@@ -358,16 +345,9 @@ export function showSplit(round, act) {
     box.value = name;
     label.append(box);
     if (item.preview && item.key.startsWith("art/")) {
-      const thumb = element("span", "", "thumb");
-      const image = element("img");
-      const sign = cutSign();
-      sign.hidden = true;
-      image.loading = "lazy";
-      image.alt = "";
-      image.onload = () => fitThumb(image, sign);
-      image.src = item.preview;
-      thumb.append(image, sign);
-      label.append(thumb);
+      const thumb = makeThumb("small");
+      thumb.show("art", item);
+      label.append(thumb.element);
     }
     label.append(name);
     list.append(label);

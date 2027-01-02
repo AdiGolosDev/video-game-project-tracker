@@ -1,9 +1,10 @@
 // The view of one topic: its picture, song or film, what was said about it, and the form to judge it. Used by app.js.
 import { countMarks, showCheck } from "/check.js";
-import { count, cutSign, day, fillAgent, fitThumb, isWide, roundName, showBelongs, showHistory, showRename, showSplit, sideways, VERDICTS, wideZoom } from "/dialogs.js";
+import { count, day, fillAgent, roundName, showBelongs, showHistory, showRename, showSplit, sideways, VERDICTS, wideZoom } from "/dialogs.js";
 import { makeFilm } from "/film.js";
 import { drawBadge } from "/icons.js";
 import { mainOf, makeThumb } from "/library.js";
+import { inPieces, isWide, setSize } from "/picture.js";
 import { drawWave, now, pause, play, player, waveform } from "/player.js";
 
 const SWIPE = 50; // This far to the side counts as a swipe
@@ -34,15 +35,15 @@ function makePicture(stage, setDetail, enlarge) {
   let shownState = null;
   let item = null;
   let picture = null; // The image on the stage
+  let view = null; // The same, or a strip in pieces
   // Whole-number zoom keeps all pixels the same size. Big images shrink, very wide ones scroll sideways.
   function fit() {
     if (!picture || !stage.clientWidth) return;
     const { naturalWidth: width, naturalHeight: height } = picture;
     const room = isWide(picture) ? wideZoom(height, stage.clientHeight) : Math.min(stage.clientWidth / width || 1, stage.clientHeight / height);
     const zoom = room > 1 ? Math.floor(room) : room;
-    picture.width = width * zoom;
-    picture.height = height * zoom;
-    picture.classList.toggle("crisp", zoom >= 1);
+    setSize(view, width * zoom, height * zoom);
+    view.classList.toggle("crisp", zoom >= 1);
   }
   new ResizeObserver(fit).observe(stage); // The same view is used in a row and on a page of its own
   const show = newItem => {
@@ -65,15 +66,17 @@ function makePicture(stage, setDetail, enlarge) {
     // The old picture stays until the new one is ready, so nothing flickers.
     const image = new Image();
     image.alt = item.name;
-    image.title = "Click to enlarge";
     image.onload = () => {
       if (newSource !== source) return;
       drawn = source;
       shownState = item.state;
       picture = image;
+      view = inPieces(image, { width: image.naturalWidth, height: image.naturalHeight }, item.name);
+      view.title = "Click to enlarge";
+      view.onclick = () => enlarge(key);
       fit();
       setDetail(`${image.naturalWidth}x${image.naturalHeight}`);
-      stage.replaceChildren(isWide(image) ? sideways(image) : image);
+      stage.replaceChildren(isWide(image) ? sideways(view) : view);
     };
     image.onerror = () => {
       if (newSource !== source) return;
@@ -83,7 +86,6 @@ function makePicture(stage, setDetail, enlarge) {
       stage.textContent = "This image can't be opened";
     };
     const { key } = item; // The old picture stays up while another file loads
-    image.onclick = () => enlarge(key);
     image.src = source;
   };
   return { show, seen: () => shownState };
@@ -396,17 +398,11 @@ export function makeTopic(area, tools) {
       const button = strip.children[index];
       const picture = area === "art" && Boolean(piece.preview);
       if (picture) {
-        let image = button.querySelector("img");
-        if (!image) {
-          image = document.createElement("img");
-          const sign = cutSign();
-          sign.hidden = true;
-          image.loading = "lazy";
-          image.alt = "";
-          image.onload = () => fitThumb(image, sign);
-          button.replaceChildren(image, sign);
+        if (button.firstChild !== button.thumb?.element) {
+          button.thumb ??= makeThumb();
+          button.replaceChildren(button.thumb.element);
         }
-        if (image.getAttribute("src") !== piece.preview) image.src = piece.preview;
+        button.thumb.show(area, piece);
       } else if (area === "art") {
         labelFile(button, piece);
       } else {

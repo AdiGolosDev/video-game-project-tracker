@@ -1,6 +1,7 @@
 // The enlarged picture: zoom, the frames of a moving one, and marking spots on it. Used by app.js.
-import { makeZoom } from "/zoom.js";
 import { drawMark, isInside, labelOf, openPicture, tidyPoints } from "/marks.js";
+import { canvasFor, inPieces } from "/picture.js";
+import { makeZoom } from "/zoom.js";
 
 const $ = selector => document.querySelector(selector);
 const TAP = 8; // A shorter line is a tap: it makes a small circle
@@ -16,7 +17,7 @@ export function makeLarge({ marks, pieces, closed }) {
   let key = null; // The chosen file, and its place among the others
   let index = 0;
   let wanted = null; // The address that is being loaded
-  let shown = null; // { key, item, source, picture, canvas }: what is on the screen
+  let shown = null; // { key, item, source, picture, canvas, context }: what is on the screen
   let frame = 0;
   let playing = false;
   let marking = false;
@@ -60,14 +61,12 @@ export function makeLarge({ marks, pieces, closed }) {
       const picture = await openPicture(source);
       if (source !== wanted) return;
       const same = shown?.key === item.key;
-      const canvas = document.createElement("canvas");
-      canvas.width = picture.width;
-      canvas.height = picture.height;
-      shown = { key: item.key, item, source, picture, canvas };
+      const { canvas, context } = canvasFor(picture);
+      shown = { key: item.key, item, source, picture, canvas, context };
       const stop = Math.min(first, picture.delays.length);
       first = 0;
       show(Math.max(0, stop - 1));
-      zoom.show(canvas, picture.width, picture.height, same);
+      zoom.show(picture.delays.length ? canvas : inPieces(canvas, picture, item.name), picture.width, picture.height, same);
       play(picture.delays.length > 0 && !marking && !stop);
       drawTools();
     } catch (problem) {
@@ -84,11 +83,11 @@ export function makeLarge({ marks, pieces, closed }) {
 
   function show(number) {
     frame = number;
-    const context = shown.canvas.getContext("2d");
-    context.clearRect(0, 0, shown.canvas.width, shown.canvas.height);
-    shown.picture.draw(context, frame);
+    const { canvas, context, picture } = shown;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    picture.draw(context, frame);
     $("#frame").value = frame + 1;
-    $("#frame-number").textContent = `${frame + 1} / ${shown.picture.delays.length}`;
+    $("#frame-number").textContent = `${frame + 1} / ${picture.delays.length}`;
     drawInk();
   }
 

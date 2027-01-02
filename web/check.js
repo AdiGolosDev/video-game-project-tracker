@@ -2,10 +2,10 @@
 // He says "Fixed" or "Still wrong". Nothing is ever drawn on the new picture as if he had marked it there.
 import { byAgent, day, element, openSheet, sideways } from "/dialogs.js";
 import { openPicture, spotOf } from "/marks.js";
+import { canvasFor, inPieces, isStrip, setSize } from "/picture.js";
 import { pause, play, waveform } from "/player.js";
 import { clock } from "/sound.js";
 
-const isStrip = ({ width, height }) => width > 3 * height;
 const plural = (number, word) => `${number} ${word}${number === 1 ? "" : "s"}`;
 
 // What the "now" side shows, in words. cut: the same place could be cut out
@@ -142,11 +142,9 @@ export function makeChecks({ post, load, openLarge, said }) {
       const picture = await openOnce(item.preview);
       const same = frameFor(mark, picture);
       note.textContent = explain(mark, same !== null);
-      const canvas = element("canvas");
-      canvas.width = picture.width;
-      canvas.height = picture.height;
+      const { canvas, context } = canvasFor(picture);
       const shown = same ?? frame ?? 0;
-      picture.draw(canvas.getContext("2d"), Math.max(0, Math.min(shown, picture.delays.length || 1) - 1));
+      picture.draw(context, Math.max(0, Math.min(shown, picture.delays.length || 1) - 1));
       let content = same === null ? canvas : spotOf(canvas, mark.box);
       // A whole one that moves plays, unless the agent named a frame
       if (same === null && picture.delays.length && !frame) {
@@ -155,7 +153,11 @@ export function makeChecks({ post, load, openLarge, said }) {
         content.alt = item.name;
       }
       const wide = same === null && isStrip(picture);
-      if (wide) content.style.height = `${Math.min(picture.height, 160)}px`;
+      if (wide) {
+        const height = Math.min(picture.height, 160);
+        content = inPieces(content, picture, item.name);
+        setSize(content, picture.width * height / picture.height, height);
+      }
       const button = show(content);
       if (wide) place.replaceChildren(sideways(button));
       button.onclick = () => openLarge(key, shown);

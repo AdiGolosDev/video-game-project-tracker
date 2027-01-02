@@ -11,7 +11,7 @@ const TAP = 5; // A finger never stays perfectly still
 // pen() returns what draws with one pointer instead of moving the picture, or null: { down(x, y), move(x, y), up(), cancel() }
 // sides(): how much of the width the buttons at the left and right need
 export function makeZoom(frame, { onZoom, onPlace, onTap, pen, sides }) {
-  let shown = null; // An image or a canvas
+  let shown = null; // A canvas, or a strip in pieces
   let width = 0;
   let height = 0;
   let zoom = 1;
